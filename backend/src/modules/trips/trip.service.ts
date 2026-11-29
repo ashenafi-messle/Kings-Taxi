@@ -1169,6 +1169,46 @@ export class TripService {
   }
 
   /**
+   * Calculates a planned road route & fare estimate between pickup and destination
+   * before booking creation (used on the Passenger booking screen).
+   */
+  async calculatePreviewRoute(params: {
+    startLatitude: number;
+    startLongitude: number;
+    endLatitude: number;
+    endLongitude: number;
+    vehicleType?: VehicleType | string;
+  }) {
+    const route = await orsRoutingService.getDrivingRoute({
+      startLatitude: params.startLatitude,
+      startLongitude: params.startLongitude,
+      endLatitude: params.endLatitude,
+      endLongitude: params.endLongitude,
+    });
+
+    const vType =
+      params.vehicleType && Object.values(VehicleType).includes(params.vehicleType as VehicleType)
+        ? (params.vehicleType as VehicleType)
+        : VehicleType.STANDARD_SEDAN;
+
+    const rates = await fareService.getActiveFareConfig(vType);
+    const estimatedFareBreakdown = fareService.computeFare(
+      rates,
+      route.plannedDistanceMeters,
+      route.estimatedDurationSeconds
+    );
+
+    return {
+      provider: route.provider,
+      coordinates: route.coordinates,
+      plannedDistanceMeters: route.plannedDistanceMeters,
+      estimatedDurationSeconds: route.estimatedDurationSeconds,
+      estimatedFareBreakdown,
+      cached: route.cached,
+    };
+  }
+
+  /**
    * Helper to fetch finalized receipt details
    */
   async getCompletedRideReceipt(rideId: string, userId?: string, role?: string) {

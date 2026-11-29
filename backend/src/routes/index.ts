@@ -17,11 +17,24 @@ import { supportRouter, adminSupportRouter } from '../modules/support';
 import { hospitalityRouter } from '../modules/hospitality';
 import { adminHotelPartnerRouter } from '../modules/hotel-partners';
 import { heritageRouter } from '../modules/heritage';
+import { env } from '../config/env';
 
 export const apiV1Router = Router();
 
 // Operational & health check probes (/health, /health/live, /health/ready, /live, /ready)
 apiV1Router.use('/', healthRouter);
+
+// Public non-secret map style & attribution configuration (OpenFreeMap)
+apiV1Router.get('/maps/config', (_req, res) => {
+  res.json({
+    success: true,
+    message: 'Map configuration retrieved',
+    data: {
+      mapStyleUrl: env.MAP_STYLE_URL,
+      attribution: 'OpenFreeMap • OpenStreetMap contributors',
+    },
+  });
+});
 
 // Domain module routers
 apiV1Router.use('/auth', authRouter);

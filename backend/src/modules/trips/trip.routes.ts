@@ -17,6 +17,11 @@ tripRouter.get('/status', (_req: Request, res: Response) => {
   );
 });
 
+// Preview road route calculation (before booking creation)
+tripRouter.post('/route/calculate', authenticateToken, (req, res) =>
+  tripController.calculatePreviewRoute(req, res)
+);
+
 // Driver journey management endpoints
 tripRouter.post('/:rideId/start', authenticateToken, requireRole(['DRIVER', 'ADMIN', 'SUPER_ADMIN']), (req, res) =>
   tripController.startJourney(req, res)

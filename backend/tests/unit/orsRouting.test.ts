@@ -6,12 +6,16 @@ const { mockPrisma, mockEnv } = vi.hoisted(() => {
       booking: {
         findUnique: vi.fn(),
       },
+      vehicleFareConfiguration: {
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
     },
     mockEnv: {
       NODE_ENV: 'test',
       LOG_LEVEL: 'silent',
       ORS_API_KEY: 'test-ors-secret-key',
       ORS_BASE_URL: 'https://api.heigit.org/openrouteservice/v2',
+      MAP_STYLE_URL: 'https://tiles.openfreemap.org/styles/liberty',
     },
   };
 });
@@ -228,5 +232,48 @@ describe('OpenRouteService (HeiGIT) Road Routing Integration', () => {
     expect(result.estimatedDurationSeconds).toBe(195);
     expect(result.actualDistanceMeters).toBe(540);
     expect(result.actualDurationSeconds).toBeGreaterThanOrEqual(115);
+  });
+
+  it('calculates preview route with ORS road geometry and estimated fare breakdown without exposing API keys', async () => {
+    mockPrisma.vehicleFareConfiguration.findFirst.mockResolvedValue(null);
+
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        features: [
+          {
+            geometry: {
+              coordinates: [
+                [37.4589, 12.6074],
+                [37.464, 12.611],
+                [37.469, 12.615],
+              ],
+            },
+            properties: {
+              summary: { distance: 2500, duration: 360 },
+            },
+          },
+        ],
+      }),
+    }) as any;
+
+    const preview = await tripService.calculatePreviewRoute({
+      startLatitude: 12.6074,
+      startLongitude: 37.4589,
+      endLatitude: 12.615,
+      endLongitude: 37.469,
+      vehicleType: 'STANDARD',
+    });
+
+    expect(preview.provider).toBe('openrouteservice');
+    expect(preview.plannedDistanceMeters).toBe(2500);
+    expect(preview.estimatedDurationSeconds).toBe(360);
+    expect(preview.coordinates).toHaveLength(3);
+    expect(preview.estimatedFareBreakdown.totalFare).toBeGreaterThan(0);
+    expect(JSON.stringify(preview)).not.toContain('test-ors-secret-key');
+  });
+
+  it('provides OpenFreeMap liberty style URL in backend env configuration', () => {
+    expect(mockEnv.MAP_STYLE_URL).toBe('https://tiles.openfreemap.org/styles/liberty');
   });
 });

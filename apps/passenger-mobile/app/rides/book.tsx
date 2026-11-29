@@ -26,10 +26,11 @@ import {
   Sparkles,
 } from 'lucide-react-native';
 import { theme } from '../../src/theme';
-import { AppHeader, PrimaryButton } from '../../src/components';
+import { AppHeader, InteractiveMap, PrimaryButton } from '../../src/components';
 import { useRideStore, useAuthStore } from '../../src/stores';
 import { passengerRideSocket } from '../../src/services/passengerRideSocket';
-import { SubcityInfo, PublicDriverInfo } from '../../src/types';
+import { GONDAR_LOCATIONS, RideService } from '../../src/services/ride.service';
+import { AddressLocation, SubcityInfo, PublicDriverInfo } from '../../src/types';
 import { formatETB } from '../../src/utils/currency';
 
 export default function RideBookingScreen() {
@@ -53,6 +54,16 @@ export default function RideBookingScreen() {
     setAdditionalInstructions,
     requestOnDemandRide,
   } = useRideStore();
+
+  const [previewPickup, setPreviewPickup] = useState<AddressLocation>(GONDAR_LOCATIONS[0]);
+  const [previewDest, setPreviewDest] = useState<AddressLocation | null>(GONDAR_LOCATIONS[1]);
+  const [previewRoute, setPreviewRoute] = useState<{
+    coordinates: Array<{ latitude: number; longitude: number }>;
+    plannedDistanceMeters: number;
+    estimatedDurationSeconds: number;
+    estimatedFare?: number;
+  } | null>(null);
+  const [isLoadingRoute, setIsLoadingRoute] = useState(false);
 
   // Load subcities and prefill passenger phone on mount
   useEffect(() => {
@@ -86,6 +97,44 @@ export default function RideBookingScreen() {
     });
     return () => disconnect();
   }, []);
+
+  // Calculate real ORS road route preview when pickup & destination change
+  useEffect(() => {
+    if (!previewPickup || !previewDest) {
+      setPreviewRoute(null);
+      return;
+    }
+    let active = true;
+    setIsLoadingRoute(true);
+    RideService.calculatePreviewRoute({
+      startLatitude: previewPickup.coordinates.latitude,
+      startLongitude: previewPickup.coordinates.longitude,
+      endLatitude: previewDest.coordinates.latitude,
+      endLongitude: previewDest.coordinates.longitude,
+    })
+      .then((res) => {
+        if (!active) return;
+        if (res.success && res.data && Array.isArray(res.data.coordinates)) {
+          setPreviewRoute({
+            coordinates: res.data.coordinates,
+            plannedDistanceMeters: res.data.plannedDistanceMeters || 0,
+            estimatedDurationSeconds: res.data.estimatedDurationSeconds || 0,
+            estimatedFare: res.data.estimatedFareBreakdown?.totalFare,
+          });
+        } else {
+          setPreviewRoute(null);
+        }
+      })
+      .catch(() => {
+        if (active) setPreviewRoute(null);
+      })
+      .finally(() => {
+        if (active) setIsLoadingRoute(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [previewPickup.id, previewDest?.id]);
 
   const handleRequestRide = async () => {
     const ok = await requestOnDemandRide();
@@ -152,6 +201,48 @@ export default function RideBookingScreen() {
             })}
           </ScrollView>
         )}
+
+        {/* 1b. OpenFreeMap + ORS Route Preview */}
+        <View style={styles.inputCard}>
+          <View style={styles.inputHeaderRow}>
+            <Text style={styles.inputLabel}>Route &amp; Fare Preview (OpenFreeMap • ORS)</Text>
+            {isLoadingRoute && <ActivityIndicator size="small" color={theme.colors.primaryDark} />}
+          </View>
+          <InteractiveMap
+            pickupCoords={previewPickup.coordinates}
+            destinationCoords={previewDest?.coordinates}
+            plannedRoute={previewRoute?.coordinates}
+            height={190}
+            style={{ marginBottom: 10 }}
+          />
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+            {GONDAR_LOCATIONS.map((loc) => {
+              const selected = previewDest?.id === loc.id;
+              return (
+                <TouchableOpacity
+                  key={loc.id}
+                  onPress={() => setPreviewDest(selected ? null : loc)}
+                  style={[styles.subcityChip, selected && styles.subcityChipSelected, { marginRight: 8 }]}
+                >
+                  <Text style={[styles.subcityChipText, selected && styles.subcityChipTextSelected]}>
+                    To: {loc.title.split('—')[0].trim()}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          {previewRoute ? (
+            <Text style={styles.inputHelperText}>
+              Planned Road Distance: {(previewRoute.plannedDistanceMeters / 1000).toFixed(2)} km • Est. Duration:{' '}
+              {Math.max(1, Math.round(previewRoute.estimatedDurationSeconds / 60))} mins
+              {previewRoute.estimatedFare ? ` • Est. Fare: ${formatETB(previewRoute.estimatedFare)}` : ''}
+            </Text>
+          ) : (
+            <Text style={styles.inputHelperText}>
+              Select a destination above to preview the road route and estimated fare.
+            </Text>
+          )}
+        </View>
 
         {/* 2. Passenger Verified Contact Phone */}
         <View style={styles.inputCard}>

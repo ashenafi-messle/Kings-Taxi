@@ -395,6 +395,22 @@ export class RideService {
     });
   }
 
+  static async calculatePreviewRoute(params: {
+    startLatitude: number;
+    startLongitude: number;
+    endLatitude: number;
+    endLongitude: number;
+    vehicleType?: string;
+  }): Promise<ApiResponse<any>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    return requestWithAuth<any>('/trips/route/calculate', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
   /**
    * Select vehicle after driver approves the ride request
    */

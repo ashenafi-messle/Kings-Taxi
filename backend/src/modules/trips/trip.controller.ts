@@ -305,6 +305,45 @@ export class TripController {
       ApiResponse.serverError(res, 'Unable to calculate road route');
     }
   }
+
+  /**
+   * POST /api/v1/trips/route/calculate
+   */
+  async calculatePreviewRoute(req: Request, res: Response): Promise<void> {
+    try {
+      const { startLatitude, startLongitude, endLatitude, endLongitude, vehicleType } = req.body || {};
+
+      if (
+        startLatitude === undefined ||
+        startLongitude === undefined ||
+        endLatitude === undefined ||
+        endLongitude === undefined
+      ) {
+        ApiResponse.badRequest(
+          res,
+          'startLatitude, startLongitude, endLatitude, and endLongitude are required'
+        );
+        return;
+      }
+
+      const route = await tripService.calculatePreviewRoute({
+        startLatitude: Number(startLatitude),
+        startLongitude: Number(startLongitude),
+        endLatitude: Number(endLatitude),
+        endLongitude: Number(endLongitude),
+        vehicleType,
+      });
+
+      ApiResponse.success(res, route, 'Preview road route calculated successfully');
+    } catch (err: any) {
+      if (err instanceof AppError) {
+        ApiResponse.error(res, err.code || 'ROUTING_ERROR', err.message, err.statusCode);
+        return;
+      }
+      logger.error({ err: err?.message }, 'Failed to calculate preview route');
+      ApiResponse.serverError(res, 'Unable to calculate road route');
+    }
+  }
 }
 
 export const tripController = new TripController();

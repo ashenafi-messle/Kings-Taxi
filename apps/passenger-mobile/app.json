@@ -81,6 +81,7 @@
       "expo-secure-store",
       "expo-localization",
       "expo-font",
+      "@maplibre/maplibre-react-native",
       [
         "expo-image-picker",
         {
