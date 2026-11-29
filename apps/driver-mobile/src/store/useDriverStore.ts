@@ -413,6 +413,7 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
 
     try {
       const started = await driverRideService.startTrip(rideId, coords);
+      driverSocketClient.joinRideRoom(rideId);
       const startedAtMs = started?.startedAt ? new Date(started.startedAt).getTime() : Date.now();
       const startPt: GeoPoint = { latitude: coords.latitude, longitude: coords.longitude };
       queuedGpsSamples = [];

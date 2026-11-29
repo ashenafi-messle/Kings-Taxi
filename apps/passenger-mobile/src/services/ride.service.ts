@@ -244,18 +244,26 @@ export class RideService {
   }
 
   static mapBackendRideRequest(b: any, fallbackSubcityName?: string): RideBooking {
-    const rawStatus = String(b?.bookingStatus || 'REQUESTED').toUpperCase();
+    const rawStatus = String(b?.bookingStatus || b?.status || 'REQUESTED').toUpperCase();
     let status: RideBooking['status'] = 'WAITING_FOR_DRIVER';
-    if (rawStatus === 'DRIVER_ASSIGNED') status = 'DRIVER_APPROVED';
+    if (rawStatus === 'DRIVER_ASSIGNED' || rawStatus === 'ACCEPTED') status = 'DRIVER_APPROVED';
+    else if (rawStatus === 'DRIVER_ARRIVING') status = 'DRIVER_ARRIVING';
+    else if (rawStatus === 'DRIVER_ARRIVED') status = 'DRIVER_ARRIVED';
     else if (rawStatus === 'REJECTED') status = 'REJECTED';
     else if (rawStatus === 'EXPIRED') status = 'EXPIRED';
     else if (rawStatus === 'CANCELLED') status = 'CANCELLED';
-    else if (rawStatus === 'IN_PROGRESS') status = 'TRIP_STARTED';
-    else if (rawStatus === 'COMPLETED') status = 'TRIP_COMPLETED';
+    else if (rawStatus === 'TRIP_STARTED' || rawStatus === 'IN_PROGRESS' || rawStatus === 'IN_TRANSIT') status = 'TRIP_STARTED';
+    else if (rawStatus === 'TRIP_COMPLETED' || rawStatus === 'COMPLETED') status = 'TRIP_COMPLETED';
 
-    const subcityName = b?.subcity?.name || fallbackSubcityName || 'Gondar';
+    const subcityName = b?.subcity?.name || b?.subcityName || fallbackSubcityName || 'Gondar';
     const lat = Number(b?.pickupLatitude ?? b?.subcity?.centerLatitude ?? 12.6074);
     const lon = Number(b?.pickupLongitude ?? b?.subcity?.centerLongitude ?? 37.4589);
+    const destLat = b?.destinationLatitude != null ? Number(b.destinationLatitude) : lat + 0.005;
+    const destLon = b?.destinationLongitude != null ? Number(b.destinationLongitude) : lon + 0.005;
+
+    const rawDriver = b?.driver;
+    const rawVehicle = rawDriver?.vehicle || b?.vehicle;
+    const hasDriver = Boolean(rawDriver || b?.driverId || b?.driverName);
 
     return {
       id: b.id,
@@ -276,26 +284,28 @@ export class RideService {
         id: 'dest_ondemand_loc',
         title: b.destinationLocation || 'On-Demand Journey in Gondar',
         address: b.destinationLocation || 'Destination to be finalized during trip',
-        coordinates: { latitude: lat + 0.005, longitude: lon + 0.005 },
+        coordinates: { latitude: destLat, longitude: destLon },
         city: 'Gondar',
       },
-      driver: b.driver
+      driver: hasDriver
         ? {
-          id: b.driver.id,
-          name: b.driver.fullName || 'Kings Taxi Driver',
+          id: rawDriver?.id || b?.driverId || '',
+          name: rawDriver?.fullName || b?.driverName || 'Kings Taxi Driver',
           phone: '',
-          rating: Number(b.driver.rating ?? 5.0),
-          totalTrips: Number(b.driver.totalTrips ?? 0),
-          photoUrl: b.driver.profileImage || mockDriver.photoUrl,
-          vehicleMake: b.driver.vehicle?.vehicleModel?.split(' ')[0] || 'Toyota',
-          vehicleModel: b.driver.vehicle?.vehicleModel || 'Corolla',
-          vehiclePlate: b.driver.vehicle?.plateNumber || '3-A00000',
-          vehicleColor: b.driver.vehicle?.vehicleColor || 'Silver',
+          rating: Number(rawDriver?.rating ?? b?.driverRating ?? 5.0),
+          totalTrips: Number(rawDriver?.totalTrips ?? 0),
+          photoUrl: rawDriver?.profileImage || b?.driverAvatar || mockDriver.photoUrl,
+          vehicleMake: rawVehicle?.make || rawVehicle?.vehicleModel?.split(' ')[0] || rawVehicle?.model?.split(' ')[0] || 'Toyota',
+          vehicleModel: rawVehicle?.vehicleModel || rawVehicle?.model || 'Corolla',
+          vehiclePlate: rawVehicle?.plateNumber || '3-A00000',
+          vehicleColor: rawVehicle?.vehicleColor || rawVehicle?.color || 'Silver',
         }
         : undefined,
       distanceKm: 0,
       estimatedDurationMins: 0,
       createdAt: b.createdAt || new Date().toISOString(),
+      startedAt: b.startedAt || undefined,
+      completedAt: b.completedAt || undefined,
       expiresAt: b.expiresAt || undefined,
       rejectedAt: b.rejectedAt || undefined,
       rejectionReason: b.rejectionReason || undefined,

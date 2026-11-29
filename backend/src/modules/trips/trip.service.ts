@@ -13,7 +13,7 @@ import {
 } from '@prisma/client';
 import { fareService } from '../fares/fare.service';
 import { logger } from '../../core/logging/logger';
-import { emitAvailabilityChanged, emitToDriver, emitToPassenger } from '../realtime/rideSocket';
+import { emitAvailabilityChanged, emitToDriver, emitToPassenger, emitToRide } from '../realtime/rideSocket';
 import { isValidRouteCoordinate, orsRoutingService } from '../routing/orsRouting.service';
 import { AppError } from '../../core/errors/appError';
 
@@ -92,6 +92,29 @@ export class TripService {
     }
 
     if (booking.bookingStatus === BookingStatus.TRIP_STARTED) {
+      const idempotentPayload = {
+        rideId: booking.id,
+        tripId: booking.trip?.id || null,
+        bookingReference: booking.bookingReference,
+        status: BookingStatus.TRIP_STARTED,
+        tripStatus: booking.trip?.tripStatus || TripStatus.IN_TRANSIT,
+        startedAt: (booking.startedAt || booking.trackingSession?.startedAt || new Date()).toISOString(),
+        startLocation:
+          booking.trip?.startLatitude != null && booking.trip?.startLongitude != null
+            ? { latitude: booking.trip.startLatitude, longitude: booking.trip.startLongitude }
+            : initialLocation,
+        latestLocation: {
+          latitude: booking.trackingSession?.lastLatitude ?? initialLocation.latitude,
+          longitude: booking.trackingSession?.lastLongitude ?? initialLocation.longitude,
+          accuracy: initialLocation.accuracy ?? 5.0,
+          updatedAt: (booking.trackingSession?.lastValidLocationAt || new Date()).toISOString(),
+        },
+        distanceMeters: booking.trackingSession?.officialDistanceMeters ?? 0,
+        durationSeconds: 0,
+        stateVersion: Date.now(),
+      };
+      emitToPassenger(booking.passengerId, 'trip:started', idempotentPayload);
+      emitToRide(booking.id, 'trip:started', idempotentPayload);
       return booking;
     }
 
@@ -228,6 +251,7 @@ export class TripService {
 
     const eventPayload = {
       rideId: booking.id,
+      tripId: updatedBooking?.trip?.id || null,
       bookingReference: booking.bookingReference,
       status: BookingStatus.TRIP_STARTED,
       tripStatus: TripStatus.IN_TRANSIT,
@@ -239,15 +263,25 @@ export class TripService {
         accuracy: initialLocation.accuracy ?? 5.0,
         updatedAt: startedAt.toISOString(),
       },
+      pickupLocation: booking.pickupLocation,
+      destinationLocation: booking.destinationLocation,
+      pickupLatitude: booking.pickupLatitude ?? null,
+      pickupLongitude: booking.pickupLongitude ?? null,
+      destinationLatitude: booking.destinationLatitude ?? null,
+      destinationLongitude: booking.destinationLongitude ?? null,
       distanceMeters: 0,
       durationSeconds: 0,
       fareRates: rates,
       driver: updatedBooking?.driver || null,
       vehicle: updatedBooking?.vehicle || null,
+      stateVersion: startedAt.getTime(),
     };
 
     emitToPassenger(booking.passengerId, 'trip:started', eventPayload);
     emitToDriver(driverId, 'trip:started', eventPayload);
+    emitToRide(booking.id, 'trip:started', eventPayload);
+    emitToPassenger(booking.passengerId, 'trip:state:updated', eventPayload);
+    emitToRide(booking.id, 'trip:state:updated', eventPayload);
     emitAvailabilityChanged({
       driverId,
       availabilityStatus: DriverAvailabilityStatus.ON_TRIP,
@@ -496,6 +530,7 @@ export class TripService {
       };
       emitToPassenger(booking.passengerId, 'trip:location:update', locationPayload);
       emitToDriver(driverId, 'trip:location:update', locationPayload);
+      emitToRide(rideId, 'trip:location:update', locationPayload);
     }
 
     if (fareBreakdown) {
@@ -507,6 +542,7 @@ export class TripService {
       };
       emitToPassenger(booking.passengerId, 'trip:fare:updated', farePayload);
       emitToDriver(driverId, 'trip:fare:updated', farePayload);
+      emitToRide(rideId, 'trip:fare:updated', farePayload);
     }
 
     return {
@@ -915,7 +951,14 @@ export class TripService {
 
     emitToPassenger(booking.passengerId, 'trip:completed', completedPayload);
     emitToDriver(driverId, 'trip:completed', completedPayload);
+    emitToRide(booking.id, 'trip:completed', completedPayload);
     emitToPassenger(booking.passengerId, 'trip:fare:updated', {
+      rideId: booking.id,
+      distanceMeters: result.distanceMeters,
+      durationSeconds: result.durationSeconds,
+      fareBreakdown: result.fareBreakdown,
+    });
+    emitToRide(booking.id, 'trip:fare:updated', {
       rideId: booking.id,
       distanceMeters: result.distanceMeters,
       durationSeconds: result.durationSeconds,
@@ -1027,6 +1070,7 @@ export class TripService {
 
     return {
       rideId: booking.id,
+      tripId: booking.trip?.id || null,
       bookingReference: booking.bookingReference,
       status: booking.bookingStatus,
       tripStatus: booking.trip?.tripStatus || null,
@@ -1056,7 +1100,12 @@ export class TripService {
         .map((s) => ({ latitude: s.latitude, longitude: s.longitude })),
       pickupLocation: booking.pickupLocation,
       destinationLocation: booking.destinationLocation,
+      pickupLatitude: booking.pickupLatitude ?? null,
+      pickupLongitude: booking.pickupLongitude ?? null,
+      destinationLatitude: booking.destinationLatitude ?? null,
+      destinationLongitude: booking.destinationLongitude ?? null,
       fareBreakdown,
+      stateVersion: Date.now(),
       driver: booking.driver
         ? {
             id: booking.driver.id,

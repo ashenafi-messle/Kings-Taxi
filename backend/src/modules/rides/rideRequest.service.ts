@@ -47,6 +47,7 @@ export class RideRequestService {
       id: booking.id,
       bookingReference: booking.bookingReference,
       status: booking.bookingStatus,
+      bookingStatus: booking.bookingStatus,
       passengerId: booking.passengerId,
       driverId: booking.driverId,
       subcityId: booking.subcityId,
@@ -57,6 +58,24 @@ export class RideRequestService {
       driverName: booking.driver?.fullName || null,
       driverAvatar: booking.driver?.profileImage || null,
       driverRating: booking.driver?.rating ?? null,
+      driver: booking.driver
+        ? {
+            id: booking.driver.id,
+            fullName: booking.driver.fullName,
+            profileImage: booking.driver.profileImage,
+            rating: booking.driver.rating,
+            totalTrips: booking.driver.totalTrips ?? 0,
+            vehicle: booking.vehicle
+              ? {
+                  plateNumber: booking.vehicle.plateNumber,
+                  make: booking.vehicle.make,
+                  vehicleModel: booking.vehicle.vehicleModel,
+                  vehicleColor: booking.vehicle.vehicleColor,
+                  vehicleType: booking.vehicle.vehicleType,
+                }
+              : null,
+          }
+        : null,
       vehicle: booking.vehicle
         ? {
             plateNumber: booking.vehicle.plateNumber,
@@ -68,10 +87,16 @@ export class RideRequestService {
         : null,
       pickupLocation: booking.pickupLocation,
       destinationLocation: booking.destinationLocation,
+      pickupLatitude: booking.pickupLatitude ?? null,
+      pickupLongitude: booking.pickupLongitude ?? null,
+      destinationLatitude: booking.destinationLatitude ?? null,
+      destinationLongitude: booking.destinationLongitude ?? null,
       additionalInstructions: booking.additionalInstructions || null,
       createdAt: booking.createdAt.toISOString(),
       expiresAt: booking.expiresAt ? booking.expiresAt.toISOString() : null,
       acceptedAt: booking.acceptedAt ? booking.acceptedAt.toISOString() : null,
+      startedAt: booking.startedAt ? booking.startedAt.toISOString() : null,
+      completedAt: booking.completedAt ? booking.completedAt.toISOString() : null,
       rejectedAt: booking.rejectedAt ? booking.rejectedAt.toISOString() : null,
       cancelledAt: booking.cancelledAt ? booking.cancelledAt.toISOString() : null,
       cancellationReason: booking.cancellationReason || null,

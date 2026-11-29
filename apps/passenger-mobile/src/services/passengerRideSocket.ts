@@ -15,10 +15,12 @@ export interface PassengerRideSocketCallbacks {
     subcities?: Array<{ id: string; name: string }>;
   }) => void;
   onTripStarted?: (payload: any) => void;
+  onTripStateUpdated?: (payload: any) => void;
   onTripLocationUpdate?: (payload: any) => void;
   onTripCompleted?: (payload: any) => void;
   onTripFareUpdated?: (payload: any) => void;
   onTripTrackingSync?: (payload: any) => void;
+  onRideJoined?: (payload: { rideId: string; room: string }) => void;
 }
 
 function resolvePassengerSocketUrl(): string {
@@ -86,6 +88,10 @@ class PassengerRideSocketService {
         this.subscribers.forEach((cb) => cb.onTripStarted?.(payload));
       });
 
+      this.socket.on('trip:state:updated', (payload) => {
+        this.subscribers.forEach((cb) => cb.onTripStateUpdated?.(payload));
+      });
+
       this.socket.on('trip:location:update', (payload) => {
         this.subscribers.forEach((cb) => cb.onTripLocationUpdate?.(payload));
       });
@@ -101,9 +107,20 @@ class PassengerRideSocketService {
       this.socket.on('trip:tracking:sync', (payload) => {
         this.subscribers.forEach((cb) => cb.onTripTrackingSync?.(payload));
       });
+
+      this.socket.on('ride:joined', (payload) => {
+        this.subscribers.forEach((cb) => cb.onRideJoined?.(payload));
+      });
     } else if (!this.socket.connected) {
       this.socket.auth = { token };
       this.socket.connect();
+    } else {
+      // Socket is already connected: trigger onConnect for the newly mounted subscriber
+      Promise.resolve().then(() => {
+        if (this.subscribers.has(callbacks) && this.socket?.connected) {
+          callbacks.onConnect?.();
+        }
+      });
     }
 
     return () => {
@@ -112,6 +129,22 @@ class PassengerRideSocketService {
         this.disconnect();
       }
     };
+  }
+
+  isConnected(): boolean {
+    return Boolean(this.socket?.connected);
+  }
+
+  joinRideRoom(rideId: string): void {
+    if (this.socket?.connected && rideId) {
+      this.socket.emit('ride:join', { rideId });
+    }
+  }
+
+  leaveRideRoom(rideId: string): void {
+    if (this.socket?.connected && rideId) {
+      this.socket.emit('ride:leave', { rideId });
+    }
   }
 
   requestTripSync(rideId: string): void {

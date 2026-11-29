@@ -126,6 +126,18 @@ class DriverSocketClient {
     }
   }
 
+  joinRideRoom(rideId: string): void {
+    if (this.socket?.connected && rideId) {
+      this.socket.emit('ride:join', { rideId });
+    }
+  }
+
+  leaveRideRoom(rideId: string): void {
+    if (this.socket?.connected && rideId) {
+      this.socket.emit('ride:leave', { rideId });
+    }
+  }
+
   disconnect(): void {
     this.stopHeartbeat();
     if (this.socket) {

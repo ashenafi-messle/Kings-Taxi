@@ -21,6 +21,49 @@ import { useAuthStore, registerLogoutCleanup } from './auth.store';
 
 const RIDE_HISTORY_STORAGE_KEY = '@kings_taxi_ride_history';
 
+const RIDE_STAGE_RANK: Record<RideStatus, number> = {
+  DRAFT: 0,
+  REQUESTED: 1,
+  SEARCHING_DRIVER: 1,
+  WAITING_FOR_DRIVER: 1,
+  DRIVER_ASSIGNED: 2,
+  DRIVER_APPROVED: 2,
+  VEHICLE_SELECTED: 3,
+  DRIVER_ARRIVING: 4,
+  DRIVER_ARRIVED: 5,
+  TRIP_STARTED: 6,
+  IN_PROGRESS: 6,
+  TRIP_COMPLETED: 7,
+  AWAITING_PAYMENT: 8,
+  PAYMENT_PENDING: 8,
+  PAYMENT_FAILED: 8,
+  PAYMENT_COMPLETED: 9,
+  CANCELLED: 10,
+  REJECTED: 10,
+  EXPIRED: 10,
+};
+
+function mapBackendStatusToRideStatus(raw: unknown): RideStatus {
+  const s = String(raw || 'REQUESTED').toUpperCase();
+  if (s === 'TRIP_STARTED' || s === 'IN_PROGRESS' || s === 'IN_TRANSIT') return 'TRIP_STARTED';
+  if (s === 'TRIP_COMPLETED' || s === 'COMPLETED') return 'TRIP_COMPLETED';
+  if (s === 'DRIVER_ASSIGNED' || s === 'ACCEPTED') return 'DRIVER_APPROVED';
+  if (s === 'DRIVER_ARRIVING') return 'DRIVER_ARRIVING';
+  if (s === 'DRIVER_ARRIVED') return 'DRIVER_ARRIVED';
+  if (s === 'VEHICLE_SELECTED') return 'VEHICLE_SELECTED';
+  if (s === 'CANCELLED') return 'CANCELLED';
+  if (s === 'REJECTED') return 'REJECTED';
+  if (s === 'EXPIRED') return 'EXPIRED';
+  return 'WAITING_FOR_DRIVER';
+}
+
+function resolveNonRegressiveStatus(currentStatus: RideStatus | undefined, incomingStatus: RideStatus): RideStatus {
+  if (!currentStatus) return incomingStatus;
+  const currentRank = RIDE_STAGE_RANK[currentStatus] ?? 0;
+  const incomingRank = RIDE_STAGE_RANK[incomingStatus] ?? 0;
+  return incomingRank >= currentRank ? incomingStatus : currentStatus;
+}
+
 interface RideState {
   currentRide: RideBooking | null;
   lastCompletedRide: RideBooking | null;
@@ -58,6 +101,7 @@ interface RideState {
   isLoadingDrivers: boolean;
   isBookingRide: boolean;
   bookingError: string | null;
+  syncError: string | null;
 
   // Actions
   setPickup: (location: AddressLocation) => void;
@@ -130,6 +174,7 @@ export const useRideStore = create<RideState>((set, get) => ({
   isLoadingDrivers: false,
   isBookingRide: false,
   bookingError: null,
+  syncError: null,
   rideHistory: [
     {
       id: 'ride_hist_1',
@@ -647,11 +692,27 @@ export const useRideStore = create<RideState>((set, get) => ({
     const lon = payload.latestLocation?.longitude ?? payload.startLocation?.longitude;
     const startCoords = lat !== undefined && lon !== undefined ? [{ latitude: lat, longitude: lon }] : [];
 
+    const nextDriver = current?.driver
+      ? {
+          ...current.driver,
+          ...(payload.driver?.fullName ? { name: payload.driver.fullName } : {}),
+          ...(payload.driver?.profileImage ? { photoUrl: payload.driver.profileImage } : {}),
+          ...(payload.vehicle?.plateNumber ? { vehiclePlate: payload.vehicle.plateNumber } : {}),
+          ...(payload.vehicle?.make ? { vehicleMake: payload.vehicle.make } : {}),
+          ...(payload.vehicle?.vehicleModel ? { vehicleModel: payload.vehicle.vehicleModel } : {}),
+          ...(payload.vehicle?.vehicleColor ? { vehicleColor: payload.vehicle.vehicleColor } : {}),
+          ...(lat !== undefined && lon !== undefined
+            ? { currentLocation: { latitude: lat, longitude: lon } }
+            : {}),
+        }
+      : current?.driver;
+
     set({
       isSearchingDriver: false,
+      syncError: null,
       journeyDistanceMeters: payload.distanceMeters ?? 0,
       journeyDurationSeconds: payload.durationSeconds ?? 0,
-      tripTrail: startCoords,
+      tripTrail: startCoords.length > 0 ? startCoords : get().tripTrail,
       activeTracking: lat !== undefined && lon !== undefined
         ? {
           id: payload.rideId,
@@ -666,8 +727,9 @@ export const useRideStore = create<RideState>((set, get) => ({
       currentRide: current
         ? {
           ...current,
-          status: 'TRIP_STARTED',
+          status: resolveNonRegressiveStatus(current.status, 'TRIP_STARTED'),
           startedAt: payload.startedAt || current.startedAt || new Date().toISOString(),
+          driver: nextDriver,
         }
         : current,
     });
@@ -766,26 +828,31 @@ export const useRideStore = create<RideState>((set, get) => ({
     const current = get().currentRide;
     if (current && current.id !== payload.rideId) return;
 
-    const mappedStatus: RideStatus =
-      payload.status === 'TRIP_STARTED'
-        ? 'TRIP_STARTED'
-        : payload.status === 'TRIP_COMPLETED'
-          ? 'TRIP_COMPLETED'
-          : payload.status === 'DRIVER_ASSIGNED'
-            ? 'DRIVER_APPROVED'
-            : payload.status === 'CANCELLED'
-              ? 'CANCELLED'
-              : payload.status === 'REJECTED'
-                ? 'REJECTED'
-                : payload.status === 'EXPIRED'
-                  ? 'EXPIRED'
-                  : 'WAITING_FOR_DRIVER';
+    const incomingStatus = mapBackendStatusToRideStatus(payload.status);
+    const mappedStatus = resolveNonRegressiveStatus(current?.status, incomingStatus);
 
     const latest = payload.latestLocation;
+    const nextDriver = current?.driver
+      ? {
+          ...current.driver,
+          ...(payload.driver?.fullName ? { name: payload.driver.fullName } : {}),
+          ...(payload.driver?.profileImage ? { photoUrl: payload.driver.profileImage } : {}),
+          ...(payload.vehicle?.plateNumber ? { vehiclePlate: payload.vehicle.plateNumber } : {}),
+          ...(payload.vehicle?.make ? { vehicleMake: payload.vehicle.make } : {}),
+          ...(payload.vehicle?.vehicleModel ? { vehicleModel: payload.vehicle.vehicleModel } : {}),
+          ...(payload.vehicle?.vehicleColor ? { vehicleColor: payload.vehicle.vehicleColor } : {}),
+          ...(latest
+            ? { currentLocation: { latitude: latest.latitude, longitude: latest.longitude } }
+            : {}),
+        }
+      : current?.driver;
+
     set({
+      isSearchingDriver: mappedStatus === 'WAITING_FOR_DRIVER',
+      syncError: null,
       journeyDistanceMeters: payload.distanceMeters ?? get().journeyDistanceMeters,
       journeyDurationSeconds: payload.durationSeconds ?? get().journeyDurationSeconds,
-      tripTrail: Array.isArray(payload.trail) ? payload.trail : get().tripTrail,
+      tripTrail: Array.isArray(payload.trail) && payload.trail.length > 0 ? payload.trail : get().tripTrail,
       finalFareBreakdown: payload.fareBreakdown || get().finalFareBreakdown,
       activeTracking: latest
         ? {
@@ -809,6 +876,7 @@ export const useRideStore = create<RideState>((set, get) => ({
           estimatedDurationMins: Math.max(1, Math.round((payload.durationSeconds ?? get().journeyDurationSeconds) / 60)),
           finalPrice: payload.fareBreakdown?.totalFare ?? current.finalPrice,
           fareBreakdown: payload.fareBreakdown || current.fareBreakdown,
+          driver: nextDriver,
         }
         : current,
     });
@@ -862,23 +930,33 @@ export const useRideStore = create<RideState>((set, get) => ({
         if (current && current.id !== mapped.id) {
           return;
         }
+        const resolvedStatus = resolveNonRegressiveStatus(current?.status, mapped.status);
         set({
           currentRide: {
             ...(current || mapped),
             ...mapped,
+            status: resolvedStatus,
+            startedAt: mapped.startedAt || current?.startedAt,
+            completedAt: mapped.completedAt || current?.completedAt,
             driver: mapped.driver || current?.driver,
           },
-          isSearchingDriver: mapped.status === 'WAITING_FOR_DRIVER',
+          isSearchingDriver: resolvedStatus === 'WAITING_FOR_DRIVER',
+          syncError: null,
         });
 
         if (
-          mapped.status === 'DRIVER_APPROVED' ||
-          mapped.status === 'TRIP_STARTED' ||
-          mapped.status === 'TRIP_COMPLETED'
+          resolvedStatus === 'DRIVER_APPROVED' ||
+          resolvedStatus === 'DRIVER_ARRIVING' ||
+          resolvedStatus === 'DRIVER_ARRIVED' ||
+          resolvedStatus === 'TRIP_STARTED' ||
+          resolvedStatus === 'TRIP_COMPLETED'
         ) {
           const trackRes = await RideService.getTripTracking(mapped.id);
           if (trackRes.success && trackRes.data) {
             get().applyTripTrackingSync(trackRes.data);
+          }
+          if (resolvedStatus === 'TRIP_STARTED' && !get().plannedRoute) {
+            void get().fetchTripRoute(mapped.id);
           }
         }
         return;
@@ -923,8 +1001,9 @@ export const useRideStore = create<RideState>((set, get) => ({
           });
         }
       }
-    } catch {
-      // Keep existing state if offline
+    } catch (err: any) {
+      // Keep existing state if offline, surface recoverable sync error
+      set({ syncError: err?.message || 'Unable to synchronize trip state.' });
     }
   },
 

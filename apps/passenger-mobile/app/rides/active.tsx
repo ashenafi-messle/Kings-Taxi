@@ -68,6 +68,7 @@ export default function ActiveRideScreen() {
     journeyDistanceMeters,
     journeyDurationSeconds,
     finalFareBreakdown,
+    syncError,
     syncRideState,
     fetchTripRoute,
     requestDestinationChange,
@@ -106,16 +107,25 @@ export default function ActiveRideScreen() {
     return () => unsub();
   }, [currentRide?.id]);
 
-  // Real-time Socket.IO subscription + AppState foreground sync + fallback polling
+  // Real-time Socket.IO subscription + authorized ride room join + AppState foreground sync + controlled fallback
   useEffect(() => {
     if (!currentRide?.id) return;
+    const rideId = currentRide.id;
 
-    syncRideState(currentRide.id);
+    syncRideState(rideId);
+
+    const handleTripStartEvent = (payload: any) => {
+      useRideStore.getState().applyTripStarted(payload);
+      if (payload?.rideId) {
+        void useRideStore.getState().fetchTripRoute(payload.rideId, true);
+      }
+    };
 
     const disconnectSocket = passengerRideSocket.connect({
       onConnect: () => {
-        syncRideState(currentRide.id);
-        passengerRideSocket.requestTripSync(currentRide.id);
+        passengerRideSocket.joinRideRoom(rideId);
+        syncRideState(rideId);
+        passengerRideSocket.requestTripSync(rideId);
       },
       onRequestAccepted: (payload) => {
         useRideStore.getState().applyRealtimeRideEvent(payload, 'DRIVER_APPROVED');
@@ -129,10 +139,12 @@ export default function ActiveRideScreen() {
       onRequestExpired: (payload) => {
         useRideStore.getState().applyRealtimeRideEvent(payload, 'EXPIRED');
       },
-      onTripStarted: (payload) => {
-        useRideStore.getState().applyTripStarted(payload);
-        if (payload?.rideId) {
-          void useRideStore.getState().fetchTripRoute(payload.rideId, true);
+      onTripStarted: handleTripStartEvent,
+      onTripStateUpdated: (payload) => {
+        if (payload?.status === 'TRIP_STARTED' || payload?.status === 'IN_PROGRESS') {
+          handleTripStartEvent(payload);
+        } else {
+          useRideStore.getState().applyTripTrackingSync(payload);
         }
       },
       onTripLocationUpdate: (payload) => {
@@ -151,15 +163,23 @@ export default function ActiveRideScreen() {
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
-        syncRideState(currentRide.id);
+        if (passengerRideSocket.isConnected()) {
+          passengerRideSocket.joinRideRoom(rideId);
+          passengerRideSocket.requestTripSync(rideId);
+        }
+        syncRideState(rideId);
       }
     });
 
+    // Controlled fallback polling (every 15s, or immediately if socket is disconnected)
     const interval = setInterval(() => {
-      syncRideState(currentRide.id);
-    }, 5000);
+      if (!passengerRideSocket.isConnected()) {
+        syncRideState(rideId);
+      }
+    }, 15000);
 
     return () => {
+      passengerRideSocket.leaveRideRoom(rideId);
       disconnectSocket();
       appStateSub.remove();
       clearInterval(interval);
@@ -335,6 +355,20 @@ export default function ActiveRideScreen() {
                 GNSS tracking continues offline on the driver device. All samples will automatically synchronize with zero loss upon reconnection.
               </Text>
             </View>
+          </View>
+        )}
+
+        {/* Sync Error Recovery Banner */}
+        {syncError && (
+          <View style={styles.offlineNoticeBanner}>
+            <AlertTriangle size={18} color="#92400E" />
+            <View style={styles.offlineNoticeTextWrap}>
+              <Text style={styles.offlineNoticeTitle}>Live Trip Sync Interrupted</Text>
+              <Text style={styles.offlineNoticeSubtitle}>{syncError}</Text>
+            </View>
+            <TouchableOpacity onPress={() => currentRide?.id && syncRideState(currentRide.id)}>
+              <Text style={{ fontWeight: '700', color: '#92400E', fontSize: 12 }}>Retry</Text>
+            </TouchableOpacity>
           </View>
         )}
 

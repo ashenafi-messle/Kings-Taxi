@@ -44,6 +44,11 @@ export function emitToPassenger(passengerId: string, event: string, payload: unk
   sharedIo.to(`passenger:${passengerId}`).emit(event, payload);
 }
 
+export function emitToRide(rideId: string, event: string, payload: unknown): void {
+  if (!sharedIo || !rideId) return;
+  sharedIo.to(`ride:${rideId}`).emit(event, payload);
+}
+
 export function emitAvailabilityChanged(payload: {
   driverId: string;
   availabilityStatus: string;
@@ -55,6 +60,41 @@ export function emitAvailabilityChanged(payload: {
 }
 
 export async function registerRideSocketConnection(socket: Socket, user: TokenPayload): Promise<void> {
+  socket.on('ride:join', async (payload: { rideId?: string }) => {
+    const rideId = payload?.rideId;
+    if (!rideId || !user.sub) return;
+    try {
+      const booking = await prisma.booking.findUnique({
+        where: { id: rideId },
+        select: { id: true, passengerId: true, driverId: true },
+      });
+      if (!booking) {
+        socket.emit('ride:join:error', { rideId, code: 'NOT_FOUND' });
+        return;
+      }
+      const isAdmin = user.role === 'ADMIN' || user.role === 'SUPER_ADMIN';
+      if (!isAdmin && booking.passengerId !== user.sub && booking.driverId !== user.sub) {
+        socket.emit('ride:join:error', { rideId, code: 'FORBIDDEN' });
+        return;
+      }
+      const room = `ride:${rideId}`;
+      socket.join(room);
+      socket.emit('ride:joined', { rideId, room });
+
+      // Deliver immediate authoritative snapshot on room join so late joiners never miss trip start
+      const snapshot = await tripService.getTripTrackingState(rideId, user.sub, user.role);
+      socket.emit('trip:tracking:sync', snapshot);
+    } catch {
+      socket.emit('ride:join:error', { rideId, code: 'SYNC_FAILED' });
+    }
+  });
+
+  socket.on('ride:leave', (payload: { rideId?: string }) => {
+    if (payload?.rideId) {
+      socket.leave(`ride:${payload.rideId}`);
+    }
+  });
+
   socket.on('trip:tracking:sync', async (payload: { rideId?: string }) => {
     if (!payload?.rideId || !user.sub) return;
     try {
