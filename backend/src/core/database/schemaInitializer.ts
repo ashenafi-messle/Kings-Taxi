@@ -91,6 +91,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
       'CREATE UNIQUE INDEX IF NOT EXISTS "bookings_one_active_per_driver_idx" ON "bookings"("driver_id") WHERE "driver_id" IS NOT NULL AND "booking_status" IN (\'REQUESTED\', \'DRIVER_ASSIGNED\', \'DRIVER_ARRIVING\', \'DRIVER_ARRIVED\', \'TRIP_STARTED\');',
       'CREATE UNIQUE INDEX IF NOT EXISTS "vehicle_assignments_one_active_per_driver_idx" ON "vehicle_assignments"("driver_id") WHERE "is_active" = true;',
       'CREATE UNIQUE INDEX IF NOT EXISTS "vehicle_assignments_one_active_per_vehicle_idx" ON "vehicle_assignments"("vehicle_id") WHERE "is_active" = true;',
+      'ALTER TABLE "trips" ADD COLUMN IF NOT EXISTS "start_latitude" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "start_longitude" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "end_latitude" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "end_longitude" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "fare_amount" DECIMAL(10, 2);',
     ];
 
     for (const sql of realtimeDdl) {

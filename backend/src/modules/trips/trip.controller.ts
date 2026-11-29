@@ -41,7 +41,7 @@ export class TripController {
         ApiResponse.forbidden(res, msg.split(': ')[1] || msg);
         return;
       }
-      if (msg.startsWith('CANNOT_START')) {
+      if (msg.startsWith('CANNOT_START') || msg.startsWith('INVALID_COORDINATES')) {
         ApiResponse.badRequest(res, msg.split(': ')[1] || msg);
         return;
       }
@@ -70,7 +70,7 @@ export class TripController {
     } catch (err: any) {
       logger.error({ err }, 'Failed to ingest location samples');
       const msg = err.message || '';
-      if (msg.startsWith('NO_ACTIVE_SESSION')) {
+      if (msg.startsWith('NO_ACTIVE_SESSION') || msg.startsWith('INVALID_COORDINATES')) {
         ApiResponse.badRequest(res, msg.split(': ')[1] || msg);
         return;
       }
@@ -188,7 +188,17 @@ export class TripController {
         return;
       }
 
-      const result = await tripService.completeJourney(rideId, driverId);
+      const { latitude, longitude, accuracy } = req.body || {};
+      const finalLocation =
+        latitude !== undefined && longitude !== undefined
+          ? {
+              latitude: Number(latitude),
+              longitude: Number(longitude),
+              accuracy: accuracy !== undefined ? Number(accuracy) : undefined,
+            }
+          : undefined;
+
+      const result = await tripService.completeJourney(rideId, driverId, finalLocation);
       ApiResponse.success(res, result, 'Journey completed successfully. Final fare calculated.');
     } catch (err: any) {
       logger.error({ err }, 'Failed to complete journey');
@@ -197,7 +207,7 @@ export class TripController {
         ApiResponse.notFound(res, msg.split(': ')[1] || msg);
         return;
       }
-      if (msg.startsWith('UNAUTHORIZED_DRIVER')) {
+      if (msg.startsWith('UNAUTHORIZED_DRIVER') || msg.startsWith('FORBIDDEN')) {
         ApiResponse.forbidden(res, msg.split(': ')[1] || msg);
         return;
       }
@@ -210,18 +220,53 @@ export class TripController {
   }
 
   /**
+   * GET /api/v1/trips/:rideId/tracking
+   */
+  async getTracking(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.sub;
+      const role = req.user?.role;
+      const { rideId } = req.params;
+
+      if (!userId) {
+        ApiResponse.unauthorized(res, 'Authentication required');
+        return;
+      }
+
+      const tracking = await tripService.getTripTrackingState(rideId, userId, role);
+      ApiResponse.success(res, tracking, 'Trip tracking state retrieved');
+    } catch (err: any) {
+      const msg = err.message || '';
+      if (msg.startsWith('RIDE_NOT_FOUND')) {
+        ApiResponse.notFound(res, msg.split(': ')[1] || msg);
+        return;
+      }
+      if (msg.startsWith('FORBIDDEN')) {
+        ApiResponse.forbidden(res, msg.split(': ')[1] || msg);
+        return;
+      }
+      logger.error({ err }, 'Failed to get trip tracking state');
+      ApiResponse.serverError(res, 'Unable to retrieve trip tracking');
+    }
+  }
+
+  /**
    * GET /api/v1/trips/:rideId/receipt
    */
   async getReceipt(req: Request, res: Response): Promise<void> {
     try {
       const { rideId } = req.params;
-      const receipt = await tripService.getCompletedRideReceipt(rideId);
+      const receipt = await tripService.getCompletedRideReceipt(rideId, req.user?.sub, req.user?.role);
       if (!receipt) {
         ApiResponse.notFound(res, 'Receipt not found');
         return;
       }
       ApiResponse.success(res, receipt, 'Receipt retrieved successfully');
-    } catch (err) {
+    } catch (err: any) {
+      if ((err.message || '').startsWith('FORBIDDEN')) {
+        ApiResponse.forbidden(res, err.message.split(': ')[1] || err.message);
+        return;
+      }
       logger.error({ err }, 'Failed to get receipt');
       ApiResponse.serverError(res, 'Unable to retrieve receipt');
     }

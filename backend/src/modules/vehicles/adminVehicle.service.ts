@@ -1302,14 +1302,14 @@ export class AdminVehicleService {
         notes: a.notes,
         vehicle: a.vehicle
           ? {
-              id: a.vehicle.id,
-              plateNumber: a.vehicle.plateNumber,
-              make: a.vehicle.make,
-              model: a.vehicle.vehicleModel,
-              color: a.vehicle.vehicleColor,
-              vehicleType: a.vehicle.vehicleType,
-              status: a.vehicle.status,
-            }
+            id: a.vehicle.id,
+            plateNumber: a.vehicle.plateNumber,
+            make: a.vehicle.make,
+            model: a.vehicle.vehicleModel,
+            color: a.vehicle.vehicleColor,
+            vehicleType: a.vehicle.vehicleType,
+            status: a.vehicle.status,
+          }
           : null,
       })),
       total,

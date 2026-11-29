@@ -2,6 +2,7 @@
   "expo": {
     "name": "Kings Taxi Driver",
     "slug": "kings-taxi-driver",
+    "owner": "ardab-tech-solutions-22",
     "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "kingstaxidriver",
@@ -41,10 +42,26 @@
         {
           "locationWhenInUsePermission": "Allow Kings Taxi Driver to access your location while using the app."
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "kotlinVersion": "1.9.25"
+          }
+        }
       ]
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {
+        "origin": false
+      },
+      "eas": {
+        "projectId": "0abf591f-dbd5-405e-8929-d657b92a1b8e"
+      }
     }
   }
 }

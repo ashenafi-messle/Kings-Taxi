@@ -14,6 +14,11 @@ export interface PassengerRideSocketCallbacks {
     availabilityStatus: string;
     subcities?: Array<{ id: string; name: string }>;
   }) => void;
+  onTripStarted?: (payload: any) => void;
+  onTripLocationUpdate?: (payload: any) => void;
+  onTripCompleted?: (payload: any) => void;
+  onTripFareUpdated?: (payload: any) => void;
+  onTripTrackingSync?: (payload: any) => void;
 }
 
 function resolvePassengerSocketUrl(): string {
@@ -76,6 +81,26 @@ class PassengerRideSocketService {
       this.socket.on('driver:availability:changed', (payload) => {
         this.subscribers.forEach((cb) => cb.onDriverAvailabilityChanged?.(payload));
       });
+
+      this.socket.on('trip:started', (payload) => {
+        this.subscribers.forEach((cb) => cb.onTripStarted?.(payload));
+      });
+
+      this.socket.on('trip:location:update', (payload) => {
+        this.subscribers.forEach((cb) => cb.onTripLocationUpdate?.(payload));
+      });
+
+      this.socket.on('trip:completed', (payload) => {
+        this.subscribers.forEach((cb) => cb.onTripCompleted?.(payload));
+      });
+
+      this.socket.on('trip:fare:updated', (payload) => {
+        this.subscribers.forEach((cb) => cb.onTripFareUpdated?.(payload));
+      });
+
+      this.socket.on('trip:tracking:sync', (payload) => {
+        this.subscribers.forEach((cb) => cb.onTripTrackingSync?.(payload));
+      });
     } else if (!this.socket.connected) {
       this.socket.auth = { token };
       this.socket.connect();
@@ -87,6 +112,12 @@ class PassengerRideSocketService {
         this.disconnect();
       }
     };
+  }
+
+  requestTripSync(rideId: string): void {
+    if (this.socket?.connected && rideId) {
+      this.socket.emit('trip:tracking:sync', { rideId });
+    }
   }
 
   disconnect(): void {

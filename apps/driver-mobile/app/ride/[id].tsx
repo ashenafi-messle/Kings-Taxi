@@ -1,11 +1,49 @@
 import React, { useState } from 'react';
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Calendar, CheckCircle2, Clock, MapPin, Navigation, Phone, ShieldAlert, XCircle } from 'lucide-react-native';
+import * as Location from 'expo-location';
+import { Calendar, CheckCircle2, Clock, MapPin, Navigation, Phone, Play, ShieldAlert, XCircle } from 'lucide-react-native';
 import { CardShadow, Colors, Radius, Spacing } from '../../src/theme/tokens';
 import { useDriverStore } from '../../src/store/useDriverStore';
 import { StatusPill } from '../../src/components/StatusPill';
+
+async function acquireCurrentGpsFix(): Promise<{ latitude: number; longitude: number; accuracy?: number }> {
+  if (Platform.OS === 'web') {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      throw new Error('Browser geolocation is not available on this device.');
+    }
+    return new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) =>
+          resolve({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy ?? undefined,
+          }),
+        (err) => reject(new Error(err.message || 'Unable to acquire GPS fix. Enable location permission.')),
+        { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
+      );
+    });
+  }
+
+  const servicesEnabled = await Location.hasServicesEnabledAsync();
+  if (!servicesEnabled) {
+    throw new Error('Device location services are disabled. Please enable GPS before starting the trip.');
+  }
+  const { status } = await Location.requestForegroundPermissionsAsync();
+  if (status !== 'granted') {
+    throw new Error('Foreground location permission is required to start GPS trip tracking.');
+  }
+  const pos = await Location.getCurrentPositionAsync({
+    accuracy: Location.Accuracy.Balanced,
+  });
+  return {
+    latitude: pos.coords.latitude,
+    longitude: pos.coords.longitude,
+    accuracy: pos.coords.accuracy ?? undefined,
+  };
+}
 
 export default function RideDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -13,9 +51,10 @@ export default function RideDetailsScreen() {
   const rides = useDriverStore((s) => s.rides);
   const acceptRideRequest = useDriverStore((s) => s.acceptRideRequest);
   const rejectRideRequest = useDriverStore((s) => s.rejectRideRequest);
+  const startTrip = useDriverStore((s) => s.startTrip);
 
   const [actionError, setActionError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState<'ACCEPT' | 'REJECT' | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState<'ACCEPT' | 'REJECT' | 'START' | null>(null);
 
   const ride = rides.find((r) => r.id === id);
 
@@ -60,6 +99,25 @@ export default function RideDetailsScreen() {
       } else {
         router.replace('/(tabs)/rides');
       }
+    } finally {
+      setIsSubmitting(null);
+    }
+  };
+
+  const handleStartTrip = async () => {
+    if (!ride || isSubmitting) return;
+    setActionError('');
+    setIsSubmitting('START');
+    try {
+      const coords = await acquireCurrentGpsFix();
+      const res = await startTrip(ride.id, coords);
+      if (!res.ok) {
+        setActionError(res.error || 'Unable to start trip.');
+      } else {
+        router.replace('/(tabs)/trips');
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Unable to acquire device GPS to start trip.');
     } finally {
       setIsSubmitting(null);
     }
@@ -205,25 +263,51 @@ export default function RideDetailsScreen() {
         )}
 
         {ride.status === 'CONFIRMED' && (
-          <View style={styles.infoBanner}>
-            <Text style={styles.infoBannerTitle}>Ride Request Accepted</Text>
-            <Text style={styles.infoBannerText}>
-              You have accepted this ride request for {ride.passengerName} ({ride.passengerPhone}). The passenger has been notified in real time.
-            </Text>
+          <View style={{ gap: 12 }}>
+            <View style={styles.infoBanner}>
+              <Text style={styles.infoBannerTitle}>Ride Request Accepted</Text>
+              <Text style={styles.infoBannerText}>
+                You have accepted this ride request for {ride.passengerName} ({ride.passengerPhone}). Tap Start Trip when the passenger is ready to begin live GPS tracking.
+              </Text>
+            </View>
+            <Pressable
+              disabled={isSubmitting !== null}
+              onPress={handleStartTrip}
+              style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.9 }]}
+            >
+              {isSubmitting === 'START' ? (
+                <ActivityIndicator color={Colors.cardWhite} size="small" />
+              ) : (
+                <>
+                  <Play size={17} color={Colors.cardWhite} fill={Colors.cardWhite} />
+                  <Text style={styles.primaryBtnText}>Start Trip &amp; Enable GPS Tracking</Text>
+                </>
+              )}
+            </Pressable>
           </View>
+        )}
+
+        {ride.status === 'IN_PROGRESS' && (
+          <Pressable
+            onPress={() => router.replace('/(tabs)/trips')}
+            style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.9 }]}
+          >
+            <Navigation size={17} color={Colors.cardWhite} />
+            <Text style={styles.primaryBtnText}>Open Active Trip Monitor</Text>
+          </Pressable>
         )}
 
         {(ride.status === 'COMPLETED' ||
           ride.status === 'CANCELLED' ||
           ride.status === 'REJECTED' ||
           ride.status === 'EXPIRED') && (
-          <View style={styles.infoBanner}>
-            <Text style={styles.infoBannerTitle}>Request Record ({ride.status})</Text>
-            <Text style={styles.infoBannerText}>
-              This ride request is in state {ride.status} and is displayed for driver history.
-            </Text>
-          </View>
-        )}
+            <View style={styles.infoBanner}>
+              <Text style={styles.infoBannerTitle}>Request Record ({ride.status})</Text>
+              <Text style={styles.infoBannerText}>
+                This ride request is in state {ride.status} and is displayed for driver history.
+              </Text>
+            </View>
+          )}
       </ScrollView>
     </SafeAreaView>
   );

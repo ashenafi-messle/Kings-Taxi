@@ -92,13 +92,44 @@ export interface RideItem {
   completedAt?: string;
 }
 
+export interface TripFareBreakdown {
+  baseFare: number;
+  perKilometreRate: number;
+  perMinuteRate: number;
+  minimumFare: number;
+  distanceMeters: number;
+  distanceKm: number;
+  durationSeconds: number;
+  durationMinutes: number;
+  distanceFare: number;
+  timeFare: number;
+  totalFare: number;
+  currency: string;
+}
+
 export interface ActiveTripSession {
   rideId: string;
   startedAtMs: number;
   elapsedSeconds: number;
-  simulatedDistanceKm: number;
-  currentProgressPct: number;
-  isSimulating: boolean;
+  distanceMeters: number;
+  trackingQuality: 'GOOD' | 'INTERRUPTED' | string;
+  latestLocation: GeoPoint | null;
+  trail: GeoPoint[];
+  fareBreakdown: TripFareBreakdown | null;
+  pendingSamplesCount: number;
+  /** @deprecated kept only for type compatibility if referenced */
+  simulatedDistanceKm?: number;
+  isSimulating?: boolean;
+}
+
+export interface CompletedTripSummary {
+  rideId: string;
+  referenceCode?: string;
+  passengerName?: string;
+  distanceMeters: number;
+  durationSeconds: number;
+  completedAt: string;
+  fareBreakdown: TripFareBreakdown;
 }
 
 export interface MockTariffConfig {

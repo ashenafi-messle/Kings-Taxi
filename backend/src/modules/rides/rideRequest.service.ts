@@ -164,7 +164,7 @@ export class RideRequestService {
     const existingPassengerActive = await prisma.booking.findFirst({
       where: {
         passengerId,
-        bookingStatus: { in: [BookingStatus.REQUESTED, BookingStatus.DRIVER_ASSIGNED] },
+        bookingStatus: { in: [BookingStatus.REQUESTED, BookingStatus.DRIVER_ASSIGNED, BookingStatus.TRIP_STARTED] },
       },
       select: { id: true },
     });
@@ -544,7 +544,7 @@ export class RideRequestService {
         where: {
           id: requestId,
           passengerId,
-          bookingStatus: { in: [BookingStatus.REQUESTED, BookingStatus.DRIVER_ASSIGNED] },
+          bookingStatus: { in: [BookingStatus.REQUESTED, BookingStatus.DRIVER_ASSIGNED, BookingStatus.TRIP_STARTED] },
         },
         data: {
           bookingStatus: BookingStatus.CANCELLED,
@@ -633,7 +633,7 @@ export class RideRequestService {
             bookingStatus: BookingStatus.REQUESTED,
             OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
           },
-          { bookingStatus: BookingStatus.DRIVER_ASSIGNED },
+          { bookingStatus: { in: [BookingStatus.DRIVER_ASSIGNED, BookingStatus.TRIP_STARTED] } },
         ],
       },
       include: {
@@ -693,7 +693,7 @@ export class RideRequestService {
     const current = await prisma.booking.findFirst({
       where: {
         passengerId,
-        bookingStatus: { in: [BookingStatus.REQUESTED, BookingStatus.DRIVER_ASSIGNED] },
+        bookingStatus: { in: [BookingStatus.REQUESTED, BookingStatus.DRIVER_ASSIGNED, BookingStatus.TRIP_STARTED] },
       },
       include: {
         passenger: { select: { id: true, fullName: true, profileImage: true } },

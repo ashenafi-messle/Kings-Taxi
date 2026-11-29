@@ -45,5 +45,6 @@ tripRouter.post(
   (req, res) => tripController.changeDestination(req, res)
 );
 
-// Receipt retrieval
+// Tracking & receipt retrieval (authenticated participants or admin)
+tripRouter.get('/:rideId/tracking', authenticateToken, (req, res) => tripController.getTracking(req, res));
 tripRouter.get('/:rideId/receipt', authenticateToken, (req, res) => tripController.getReceipt(req, res));

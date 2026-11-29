@@ -3,6 +3,7 @@ import { BookingStatus } from '@prisma/client';
 import { prisma } from '../../core/database/prisma';
 import { logger } from '../../core/logging/logger';
 import type { TokenPayload } from '../../core/middleware/auth.middleware';
+import { tripService } from '../trips/trip.service';
 
 let sharedIo: SocketIOServer | null = null;
 
@@ -54,6 +55,16 @@ export function emitAvailabilityChanged(payload: {
 }
 
 export async function registerRideSocketConnection(socket: Socket, user: TokenPayload): Promise<void> {
+  socket.on('trip:tracking:sync', async (payload: { rideId?: string }) => {
+    if (!payload?.rideId || !user.sub) return;
+    try {
+      const snapshot = await tripService.getTripTrackingState(payload.rideId, user.sub, user.role);
+      socket.emit('trip:tracking:sync', snapshot);
+    } catch {
+      // Unauthorized or not found — do not leak trip state
+    }
+  });
+
   if (user.role === 'PASSENGER' && user.sub) {
     socket.join(`passenger:${user.sub}`);
     return;
@@ -102,7 +113,7 @@ export async function registerRideSocketConnection(socket: Socket, user: TokenPa
     const activeBooking = await prisma.booking.findFirst({
       where: {
         driverId,
-        bookingStatus: { in: [BookingStatus.REQUESTED, BookingStatus.DRIVER_ASSIGNED] },
+        bookingStatus: { in: [BookingStatus.REQUESTED, BookingStatus.DRIVER_ASSIGNED, BookingStatus.TRIP_STARTED] },
       },
       include: {
         passenger: { select: { id: true, fullName: true, profileImage: true } },

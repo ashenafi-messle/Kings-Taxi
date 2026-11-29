@@ -15,6 +15,11 @@ export interface DriverSocketCallbacks {
   onRequestRejected?: (req: BackendRideRequestDto) => void;
   onRequestCancelled?: (req: BackendRideRequestDto) => void;
   onRequestExpired?: (payload: { id: string; status: string }) => void;
+  onTripStarted?: (payload: any) => void;
+  onTripLocationUpdate?: (payload: any) => void;
+  onTripCompleted?: (payload: any) => void;
+  onTripFareUpdated?: (payload: any) => void;
+  onTripTrackingSync?: (payload: any) => void;
 }
 
 class DriverSocketClient {
@@ -80,6 +85,26 @@ class DriverSocketClient {
 
     socket.on('ride:request:expired', (payload: { id: string; status: string }) => {
       callbacks.onRequestExpired?.(payload);
+    });
+
+    socket.on('trip:started', (payload) => {
+      callbacks.onTripStarted?.(payload);
+    });
+
+    socket.on('trip:location:update', (payload) => {
+      callbacks.onTripLocationUpdate?.(payload);
+    });
+
+    socket.on('trip:completed', (payload) => {
+      callbacks.onTripCompleted?.(payload);
+    });
+
+    socket.on('trip:fare:updated', (payload) => {
+      callbacks.onTripFareUpdated?.(payload);
+    });
+
+    socket.on('trip:tracking:sync', (payload) => {
+      callbacks.onTripTrackingSync?.(payload);
     });
 
     this.socket = socket;

@@ -700,10 +700,15 @@ model Trip {
 
   startedAt   DateTime? @map("started_at") @db.Timestamptz(6)
   completedAt DateTime? @map("completed_at") @db.Timestamptz(6)
+  startLatitude  Float? @map("start_latitude")
+  startLongitude Float? @map("start_longitude")
+  endLatitude    Float? @map("end_latitude")
+  endLongitude   Float? @map("end_longitude")
 
-  routePolyline         String? @map("route_polyline") @db.Text
-  actualDistanceMeters  Int?    @map("actual_distance_meters")
-  actualDurationSeconds Int?    @map("actual_duration_seconds")
+  routePolyline         String?  @map("route_polyline") @db.Text
+  actualDistanceMeters  Int?     @map("actual_distance_meters")
+  actualDurationSeconds Int?     @map("actual_duration_seconds")
+  fareAmount            Decimal? @map("fare_amount") @db.Decimal(10, 2)
 
   passengerRating   Int?    @map("passenger_rating") @db.SmallInt
   passengerFeedback String? @map("passenger_feedback") @db.Text

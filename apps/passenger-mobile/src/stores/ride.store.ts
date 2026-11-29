@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   AddressLocation,
   DriverInfo,
+  LocationCoordinates,
   RideBooking,
   RideStatus,
   SubcityInfo,
@@ -42,6 +43,7 @@ interface RideState {
 
   // Active Journey Telematics, Dynamic Fare & Revision State
   activeTracking: TripTrackingSessionInfo | null;
+  tripTrail: LocationCoordinates[];
   destinationRevision: RideDestinationRevisionInfo | null;
   finalFareBreakdown: TripFareBreakdown | null;
   journeyDistanceMeters: number;
@@ -77,6 +79,11 @@ interface RideState {
 
   syncRideState: (rideId?: string) => Promise<void>;
   applyRealtimeRideEvent: (payload: any, forcedStatus?: RideStatus) => void;
+  applyTripStarted: (payload: any) => void;
+  applyTripLocationUpdate: (payload: any) => void;
+  applyTripFareUpdated: (payload: any) => void;
+  applyTripCompleted: (payload: any) => void;
+  applyTripTrackingSync: (payload: any) => void;
   requestDestinationChange: (
     newDestination: string,
     newCoords: { latitude: number; longitude: number }
@@ -105,6 +112,7 @@ export const useRideStore = create<RideState>((set, get) => ({
   additionalInstructions: '',
   fareEstimate: null,
   activeTracking: null,
+  tripTrail: [],
   destinationRevision: null,
   finalFareBreakdown: null,
   journeyDistanceMeters: 0,
@@ -407,7 +415,7 @@ export const useRideStore = create<RideState>((set, get) => ({
         });
         return true;
       } else {
-        get().fetchDrivers(selectedSubcity.id).catch(() => {});
+        get().fetchDrivers(selectedSubcity.id).catch(() => { });
         set({
           isBookingRide: false,
           isSearchingDriver: false,
@@ -416,7 +424,7 @@ export const useRideStore = create<RideState>((set, get) => ({
         return false;
       }
     } catch (err: any) {
-      get().fetchDrivers(selectedSubcity.id).catch(() => {});
+      get().fetchDrivers(selectedSubcity.id).catch(() => { });
       set({
         isBookingRide: false,
         isSearchingDriver: false,
@@ -454,18 +462,18 @@ export const useRideStore = create<RideState>((set, get) => ({
     const isPublicDriver = 'fullName' in driver;
     const driverInfo: DriverInfo = isPublicDriver
       ? {
-          id: driver.id,
-          name: driver.fullName,
-          phone: '+251918000000',
-          rating: driver.rating,
-          totalTrips: driver.totalTrips,
-          photoUrl: driver.profileImage || mockDriver.photoUrl,
-          vehicleMake: driver.vehicle?.vehicleModel.split(' ')[0] || 'Toyota',
-          vehicleModel: driver.vehicle?.vehicleModel || 'Corolla',
-          vehiclePlate: driver.vehicle?.plateNumber || '3-A12345',
-          vehicleColor: driver.vehicle?.vehicleColor || 'Silver',
-          currentLocation: { latitude: 12.608, longitude: 37.469 },
-        }
+        id: driver.id,
+        name: driver.fullName,
+        phone: '+251918000000',
+        rating: driver.rating,
+        totalTrips: driver.totalTrips,
+        photoUrl: driver.profileImage || mockDriver.photoUrl,
+        vehicleMake: driver.vehicle?.vehicleModel.split(' ')[0] || 'Toyota',
+        vehicleModel: driver.vehicle?.vehicleModel || 'Corolla',
+        vehiclePlate: driver.vehicle?.plateNumber || '3-A12345',
+        vehicleColor: driver.vehicle?.vehicleColor || 'Silver',
+        currentLocation: { latitude: 12.608, longitude: 37.469 },
+      }
       : (driver as DriverInfo);
 
     set({
@@ -498,8 +506,8 @@ export const useRideStore = create<RideState>((set, get) => ({
     const rates = selectedCategory === 'vip'
       ? { base: 200, km: 45, min: 4 }
       : selectedCategory === 'comfort'
-      ? { base: 150, km: 35, min: 3 }
-      : { base: 100, km: 25, min: 2 };
+        ? { base: 150, km: 35, min: 3 }
+        : { base: 100, km: 25, min: 2 };
 
     const distanceMeters = fareData?.distanceMeters || get().journeyDistanceMeters || 4500;
     const durationSeconds = fareData?.durationSeconds || get().journeyDurationSeconds || 720;
@@ -621,6 +629,182 @@ export const useRideStore = create<RideState>((set, get) => ({
     });
   },
 
+  applyTripStarted(payload: any) {
+    if (!payload?.rideId) return;
+    const current = get().currentRide;
+    if (current && current.id !== payload.rideId) return;
+
+    const lat = payload.latestLocation?.latitude ?? payload.startLocation?.latitude;
+    const lon = payload.latestLocation?.longitude ?? payload.startLocation?.longitude;
+    const startCoords = lat !== undefined && lon !== undefined ? [{ latitude: lat, longitude: lon }] : [];
+
+    set({
+      isSearchingDriver: false,
+      journeyDistanceMeters: payload.distanceMeters ?? 0,
+      journeyDurationSeconds: payload.durationSeconds ?? 0,
+      tripTrail: startCoords,
+      activeTracking: lat !== undefined && lon !== undefined
+        ? {
+            id: payload.rideId,
+            status: 'ACTIVE',
+            trackingQuality: 'GOOD',
+            officialDistanceMeters: payload.distanceMeters ?? 0,
+            lastLatitude: lat,
+            lastLongitude: lon,
+            interruptionCount: 0,
+          }
+        : get().activeTracking,
+      currentRide: current
+        ? {
+            ...current,
+            status: 'TRIP_STARTED',
+            startedAt: payload.startedAt || current.startedAt || new Date().toISOString(),
+          }
+        : current,
+    });
+  },
+
+  applyTripLocationUpdate(payload: any) {
+    if (!payload?.rideId) return;
+    const current = get().currentRide;
+    if (!current || current.id !== payload.rideId) return;
+
+    const point: LocationCoordinates = {
+      latitude: Number(payload.latitude),
+      longitude: Number(payload.longitude),
+    };
+    const prevTrail = get().tripTrail;
+    const lastPt = prevTrail[prevTrail.length - 1];
+    const nextTrail =
+      lastPt && lastPt.latitude === point.latitude && lastPt.longitude === point.longitude
+        ? prevTrail
+        : [...prevTrail.slice(-120), point];
+
+    set({
+      tripTrail: nextTrail,
+      journeyDistanceMeters: payload.distanceMeters ?? get().journeyDistanceMeters,
+      journeyDurationSeconds: payload.durationSeconds ?? get().journeyDurationSeconds,
+      activeTracking: {
+        ...(get().activeTracking || {
+          id: payload.rideId,
+          status: 'ACTIVE',
+          interruptionCount: 0,
+        }),
+        status: 'ACTIVE',
+        trackingQuality: payload.trackingQuality || 'GOOD',
+        officialDistanceMeters: payload.distanceMeters ?? get().journeyDistanceMeters,
+        lastLatitude: point.latitude,
+        lastLongitude: point.longitude,
+        lastValidLocationAt: payload.updatedAt || new Date().toISOString(),
+      },
+      currentRide: {
+        ...current,
+        status: 'TRIP_STARTED',
+        distanceKm: (payload.distanceMeters ?? get().journeyDistanceMeters) / 1000,
+        estimatedDurationMins: Math.max(1, Math.round((payload.durationSeconds ?? get().journeyDurationSeconds) / 60)),
+        driver: current.driver
+          ? { ...current.driver, currentLocation: point }
+          : current.driver,
+      },
+    });
+  },
+
+  applyTripFareUpdated(payload: any) {
+    if (!payload?.rideId || !payload?.fareBreakdown) return;
+    const current = get().currentRide;
+    if (!current || current.id !== payload.rideId) return;
+
+    set({
+      finalFareBreakdown: payload.fareBreakdown,
+      journeyDistanceMeters: payload.distanceMeters ?? get().journeyDistanceMeters,
+      journeyDurationSeconds: payload.durationSeconds ?? get().journeyDurationSeconds,
+      currentRide: {
+        ...current,
+        finalPrice: payload.fareBreakdown.totalFare,
+        fareBreakdown: payload.fareBreakdown,
+      },
+    });
+  },
+
+  applyTripCompleted(payload: any) {
+    if (!payload?.rideId) return;
+    const current = get().currentRide;
+    if (!current || current.id !== payload.rideId) return;
+
+    const fb = payload.fareBreakdown || get().finalFareBreakdown;
+    const distanceMeters = payload.distanceMeters ?? fb?.distanceMeters ?? get().journeyDistanceMeters;
+    const durationSeconds = payload.durationSeconds ?? fb?.durationSeconds ?? get().journeyDurationSeconds;
+
+    set({
+      isSearchingDriver: false,
+      journeyDistanceMeters: distanceMeters,
+      journeyDurationSeconds: durationSeconds,
+      finalFareBreakdown: fb || null,
+      currentRide: {
+        ...current,
+        status: 'TRIP_COMPLETED',
+        completedAt: payload.completedAt || new Date().toISOString(),
+        distanceKm: distanceMeters / 1000,
+        estimatedDurationMins: Math.max(1, Math.round(durationSeconds / 60)),
+        finalPrice: fb?.totalFare ?? current.finalPrice,
+        fareBreakdown: fb || current.fareBreakdown,
+      },
+    });
+  },
+
+  applyTripTrackingSync(payload: any) {
+    if (!payload?.rideId) return;
+    const current = get().currentRide;
+    if (current && current.id !== payload.rideId) return;
+
+    const mappedStatus: RideStatus =
+      payload.status === 'TRIP_STARTED'
+        ? 'TRIP_STARTED'
+        : payload.status === 'TRIP_COMPLETED'
+        ? 'TRIP_COMPLETED'
+        : payload.status === 'DRIVER_ASSIGNED'
+        ? 'DRIVER_APPROVED'
+        : payload.status === 'CANCELLED'
+        ? 'CANCELLED'
+        : payload.status === 'REJECTED'
+        ? 'REJECTED'
+        : payload.status === 'EXPIRED'
+        ? 'EXPIRED'
+        : 'WAITING_FOR_DRIVER';
+
+    const latest = payload.latestLocation;
+    set({
+      journeyDistanceMeters: payload.distanceMeters ?? get().journeyDistanceMeters,
+      journeyDurationSeconds: payload.durationSeconds ?? get().journeyDurationSeconds,
+      tripTrail: Array.isArray(payload.trail) ? payload.trail : get().tripTrail,
+      finalFareBreakdown: payload.fareBreakdown || get().finalFareBreakdown,
+      activeTracking: latest
+        ? {
+            id: payload.rideId,
+            status: mappedStatus === 'TRIP_COMPLETED' ? 'COMPLETED' : 'ACTIVE',
+            trackingQuality: payload.trackingQuality || 'GOOD',
+            officialDistanceMeters: payload.distanceMeters ?? 0,
+            lastLatitude: latest.latitude,
+            lastLongitude: latest.longitude,
+            lastValidLocationAt: latest.updatedAt,
+            interruptionCount: 0,
+          }
+        : get().activeTracking,
+      currentRide: current
+        ? {
+            ...current,
+            status: mappedStatus,
+            startedAt: payload.startedAt || current.startedAt,
+            completedAt: payload.completedAt || current.completedAt,
+            distanceKm: (payload.distanceMeters ?? get().journeyDistanceMeters) / 1000,
+            estimatedDurationMins: Math.max(1, Math.round((payload.durationSeconds ?? get().journeyDurationSeconds) / 60)),
+            finalPrice: payload.fareBreakdown?.totalFare ?? current.finalPrice,
+            fareBreakdown: payload.fareBreakdown || current.fareBreakdown,
+          }
+        : current,
+    });
+  },
+
   async syncRideState(rideId?: string): Promise<void> {
     const active = get().currentRide;
     const id = rideId || active?.id;
@@ -655,6 +839,17 @@ export const useRideStore = create<RideState>((set, get) => ({
           },
           isSearchingDriver: mapped.status === 'WAITING_FOR_DRIVER',
         });
+
+        if (
+          mapped.status === 'DRIVER_APPROVED' ||
+          mapped.status === 'TRIP_STARTED' ||
+          mapped.status === 'TRIP_COMPLETED'
+        ) {
+          const trackRes = await RideService.getTripTracking(mapped.id);
+          if (trackRes.success && trackRes.data) {
+            get().applyTripTrackingSync(trackRes.data);
+          }
+        }
         return;
       }
 
@@ -803,7 +998,7 @@ export const useRideStore = create<RideState>((set, get) => ({
       ];
 
       // Persist permanently in AsyncStorage
-      AsyncStorage.setItem(RIDE_HISTORY_STORAGE_KEY, JSON.stringify(updatedHistory)).catch(() => {});
+      AsyncStorage.setItem(RIDE_HISTORY_STORAGE_KEY, JSON.stringify(updatedHistory)).catch(() => { });
 
       // Immediately clear currentRide so the ride in progress notification is removed from the home page!
       // Keep lastCompletedRide so receipt screen can render full itemized breakdown
@@ -826,7 +1021,7 @@ export const useRideStore = create<RideState>((set, get) => ({
         completedRide.paymentMethod || 'telebirr',
         completedRide.bookingReference || `KT-PAY-${Date.now()}`,
         completedRide.finalPrice || 150
-      ).catch(() => {});
+      ).catch(() => { });
     }
   },
 
@@ -891,17 +1086,17 @@ export const useRideStore = create<RideState>((set, get) => ({
               completedAt: b.completedAt,
               driver: b.driver
                 ? {
-                    id: b.driver.id,
-                    name: b.driver.fullName,
-                    phone: '+251918000000',
-                    rating: b.driver.rating || 5.0,
-                    totalTrips: 100,
-                    photoUrl: b.driver.profileImage || mockDriver.photoUrl,
-                    vehicleMake: 'Toyota',
-                    vehicleModel: b.vehicle?.vehicleModel || 'Corolla',
-                    vehiclePlate: b.vehicle?.plateNumber || '3-A12345',
-                    vehicleColor: 'Silver',
-                  }
+                  id: b.driver.id,
+                  name: b.driver.fullName,
+                  phone: '+251918000000',
+                  rating: b.driver.rating || 5.0,
+                  totalTrips: 100,
+                  photoUrl: b.driver.profileImage || mockDriver.photoUrl,
+                  vehicleMake: 'Toyota',
+                  vehicleModel: b.vehicle?.vehicleModel || 'Corolla',
+                  vehiclePlate: b.vehicle?.plateNumber || '3-A12345',
+                  vehicleColor: 'Silver',
+                }
                 : undefined,
             };
             historyMap.set(formatted.id, formatted);

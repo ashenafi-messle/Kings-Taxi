@@ -247,10 +247,10 @@ export default function ActiveRideScreen() {
   const liveDistanceKm = activeTracking?.officialDistanceMeters
     ? (activeTracking.officialDistanceMeters / 1000).toFixed(2)
     : journeyDistanceMeters > 0
-    ? (journeyDistanceMeters / 1000).toFixed(2)
-    : currentRide.distanceKm > 0
-    ? currentRide.distanceKm.toFixed(2)
-    : '0.00';
+      ? (journeyDistanceMeters / 1000).toFixed(2)
+      : currentRide.distanceKm > 0
+        ? currentRide.distanceKm.toFixed(2)
+        : '0.00';
 
   const isGpsInterrupted = activeTracking?.trackingQuality === 'INTERRUPTED';
 
@@ -345,15 +345,15 @@ export default function ActiveRideScreen() {
               {status === 'REJECTED'
                 ? 'Driver Declined Request'
                 : status === 'EXPIRED'
-                ? 'Request Timed Out'
-                : 'Ride Request Cancelled'}
+                  ? 'Request Timed Out'
+                  : 'Ride Request Cancelled'}
             </Text>
             <Text style={styles.waitingSubtitle}>
               {status === 'REJECTED'
                 ? currentRide.rejectionReason || 'The selected driver is unable to take this request. Please choose another available driver.'
                 : status === 'EXPIRED'
-                ? 'No response was received before the request expired. Please select an available driver and try again.'
-                : currentRide.cancellationReason || 'This ride request has been cancelled.'}
+                  ? 'No response was received before the request expired. Please select an available driver and try again.'
+                  : currentRide.cancellationReason || 'This ride request has been cancelled.'}
             </Text>
             <PrimaryButton
               title="Choose Another Driver"
@@ -495,191 +495,191 @@ export default function ActiveRideScreen() {
           status === 'VEHICLE_SELECTED' ||
           status === 'DRIVER_ARRIVED' ||
           status === 'TRIP_STARTED') && (
-          <>
-            {/* Interactive GPS Map (Driver Authoritative Source • Cached 2D Support) */}
-            <InteractiveMap
-              pickupCoords={pickup?.coordinates || { latitude: 12.6074, longitude: 37.4589 }}
-              destinationCoords={destination?.coordinates}
-              driverCoords={
-                activeTracking?.lastLatitude && activeTracking?.lastLongitude
-                  ? { latitude: activeTracking.lastLatitude, longitude: activeTracking.lastLongitude }
-                  : driver?.currentLocation || { latitude: 12.608, longitude: 37.469 }
-              }
-              isOffline={!networkState.isInternetReachable}
-              cachedRegionName="Gondar City"
-              height={220}
-              style={styles.map}
-            />
+            <>
+              {/* Interactive GPS Map (Driver Authoritative Source • Cached 2D Support) */}
+              <InteractiveMap
+                pickupCoords={pickup?.coordinates || { latitude: 12.6074, longitude: 37.4589 }}
+                destinationCoords={destination?.coordinates}
+                driverCoords={
+                  activeTracking?.lastLatitude && activeTracking?.lastLongitude
+                    ? { latitude: activeTracking.lastLatitude, longitude: activeTracking.lastLongitude }
+                    : driver?.currentLocation || { latitude: 12.608, longitude: 37.469 }
+                }
+                isOffline={!networkState.isInternetReachable}
+                cachedRegionName="Gondar City"
+                height={220}
+                style={styles.map}
+              />
 
-            {/* Driver Status Card */}
-            <View style={styles.driverArrivalCard}>
-              <View style={styles.driverArrivalHeader}>
-                <View style={styles.arrivalStatusLeft}>
-                  {status === 'DRIVER_ARRIVED' ? (
-                    <CheckCircle size={22} color={theme.colors.success} />
-                  ) : status === 'TRIP_STARTED' ? (
-                    <Navigation size={22} color={theme.colors.primaryDark} />
-                  ) : (
-                    <Car size={22} color={theme.colors.primaryDark} />
-                  )}
-                  <View>
-                    <Text style={styles.arrivalStatusTitle}>
-                      {status === 'DRIVER_ARRIVED'
-                        ? 'Driver Arrived at Pickup!'
-                        : status === 'TRIP_STARTED'
-                        ? 'Journey in Progress • Live GPS'
-                        : 'Driver is Heading to You'}
-                    </Text>
-                    <Text style={styles.arrivalStatusSubtitle}>
-                      {status === 'DRIVER_ARRIVED'
-                        ? 'Please meet your driver and board the vehicle'
-                        : status === 'TRIP_STARTED'
-                        ? networkState.isInternetReachable
-                          ? 'Authoritative tracking via driver GPS terminal'
-                          : 'Network offline: GNSS recording to local SQLite queue'
-                        : 'Estimated arrival in 3-5 minutes'}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-
-              {/* Driver & Vehicle Plate Banner */}
-              {driver && (
-                <View style={styles.driverInfoBanner}>
-                  <Image source={{ uri: driver.photoUrl }} style={styles.driverAvatarSmall} />
-                  <View style={styles.driverDetailsCol}>
-                    <Text style={styles.driverNameSmall}>{driver.name}</Text>
-                    <Text style={styles.driverVehiclePlate}>
-                      {driver.vehicleColor} {driver.vehicleMake} {driver.vehicleModel} •{' '}
-                      <Text style={styles.plateHighlight}>{driver.vehiclePlate}</Text>
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.callHotlineBtn}
-                    onPress={() => Linking.openURL('tel:+251918000000')}
-                  >
-                    <Phone size={16} color="#FFFFFF" />
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {/* Live Telematics Metrics (Distance, Duration & Connectivity) */}
-              {status === 'TRIP_STARTED' && (
-                <View style={styles.telematicsGrid}>
-                  <View style={styles.telemetricBox}>
-                    <Compass size={18} color={theme.colors.primaryDark} />
-                    <Text style={styles.telemetricLabel}>Measured Distance</Text>
-                    <Text style={styles.telemetricValue}>{liveDistanceKm} km</Text>
-                  </View>
-                  <View style={styles.telemetricDivider} />
-                  <View style={styles.telemetricBox}>
-                    <Clock size={18} color={theme.colors.primaryDark} />
-                    <Text style={styles.telemetricLabel}>Journey Duration</Text>
-                    <Text style={styles.telemetricValue}>{getElapsedMinutes()} mins</Text>
-                  </View>
-                  <View style={styles.telemetricDivider} />
-                  <View style={styles.telemetricBox}>
-                    {networkState.isInternetReachable ? (
-                      <ShieldCheck size={18} color={theme.colors.success} />
+              {/* Driver Status Card */}
+              <View style={styles.driverArrivalCard}>
+                <View style={styles.driverArrivalHeader}>
+                  <View style={styles.arrivalStatusLeft}>
+                    {status === 'DRIVER_ARRIVED' ? (
+                      <CheckCircle size={22} color={theme.colors.success} />
+                    ) : status === 'TRIP_STARTED' ? (
+                      <Navigation size={22} color={theme.colors.primaryDark} />
                     ) : (
-                      <WifiOff size={18} color="#B45309" />
+                      <Car size={22} color={theme.colors.primaryDark} />
                     )}
-                    <Text style={styles.telemetricLabel}>Telematics</Text>
-                    <Text
-                      style={[
-                        styles.telemetricValue,
-                        {
-                          color: networkState.isInternetReachable ? theme.colors.success : '#B45309',
-                          fontSize: 12,
-                        },
-                      ]}
-                    >
-                      {networkState.isInternetReachable
-                        ? isGpsInterrupted
-                          ? 'Degraded'
-                          : networkState.networkType === 'wifi'
-                          ? 'Wi-Fi'
-                          : 'Mobile 4G'
-                        : `Offline (${pendingOfflineCount})`}
-                    </Text>
-                  </View>
-                </View>
-              )}
-
-              {/* Simulation buttons for fast demonstration */}
-              {status !== 'TRIP_STARTED' && (
-                <TouchableOpacity
-                  style={styles.simulationBtn}
-                  onPress={simulateTripStart}
-                  activeOpacity={0.8}
-                >
-                  <Sparkles size={14} color="#C9A227" />
-                  <Text style={styles.simulationBtnText}>Demo: Board Vehicle & Start Journey</Text>
-                </TouchableOpacity>
-              )}
-
-              {status === 'TRIP_STARTED' && (
-                <>
-                  <TouchableOpacity
-                    style={[styles.simulationBtn, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}
-                    onPress={simulateTripCompletion}
-                    activeOpacity={0.8}
-                  >
-                    <Sparkles size={14} color="#15803D" />
-                    <Text style={[styles.simulationBtnText, { color: '#15803D' }]}>
-                      Demo: Driver Ends Journey (Arrived at Destination)
-                    </Text>
-                  </TouchableOpacity>
-
-                  {/* Network Switching Simulation Controls (Acceptance Test Helpers) */}
-                  <View style={styles.networkSimContainer}>
-                    <Text style={styles.networkSimTitle}>Network Switching Controls (Test Suite):</Text>
-                    <View style={styles.networkSimRow}>
-                      <TouchableOpacity
-                        style={[
-                          styles.networkSimChip,
-                          networkState.networkType === 'wifi' && networkState.isInternetReachable && styles.networkSimChipActive,
-                        ]}
-                        onPress={() => networkService.simulateNetworkState('wifi', true)}
-                      >
-                        <Wifi size={12} color={networkState.networkType === 'wifi' ? '#FFFFFF' : theme.colors.text} />
-                        <Text style={[styles.networkSimChipText, networkState.networkType === 'wifi' && styles.networkSimChipTextActive]}>
-                          Wi-Fi
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={[
-                          styles.networkSimChip,
-                          networkState.networkType === 'cellular_4g' && networkState.isInternetReachable && styles.networkSimChipActive,
-                        ]}
-                        onPress={() => networkService.simulateNetworkState('cellular_4g', true)}
-                      >
-                        <Radio size={12} color={networkState.networkType === 'cellular_4g' ? '#FFFFFF' : theme.colors.text} />
-                        <Text style={[styles.networkSimChipText, networkState.networkType === 'cellular_4g' && styles.networkSimChipTextActive]}>
-                          4G Mobile
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={[
-                          styles.networkSimChip,
-                          !networkState.isInternetReachable && styles.networkSimChipActiveOffline,
-                        ]}
-                        onPress={() => networkService.simulateNetworkState('none', false)}
-                      >
-                        <WifiOff size={12} color={!networkState.isInternetReachable ? '#FFFFFF' : theme.colors.danger} />
-                        <Text style={[styles.networkSimChipText, !networkState.isInternetReachable && styles.networkSimChipTextActive]}>
-                          Offline Outage
-                        </Text>
-                      </TouchableOpacity>
+                    <View>
+                      <Text style={styles.arrivalStatusTitle}>
+                        {status === 'DRIVER_ARRIVED'
+                          ? 'Driver Arrived at Pickup!'
+                          : status === 'TRIP_STARTED'
+                            ? 'Journey in Progress • Live GPS'
+                            : 'Driver is Heading to You'}
+                      </Text>
+                      <Text style={styles.arrivalStatusSubtitle}>
+                        {status === 'DRIVER_ARRIVED'
+                          ? 'Please meet your driver and board the vehicle'
+                          : status === 'TRIP_STARTED'
+                            ? networkState.isInternetReachable
+                              ? 'Authoritative tracking via driver GPS terminal'
+                              : 'Network offline: GNSS recording to local SQLite queue'
+                            : 'Estimated arrival in 3-5 minutes'}
+                      </Text>
                     </View>
                   </View>
-                </>
-              )}
-            </View>
-          </>
-        )}
+                </View>
+
+                {/* Driver & Vehicle Plate Banner */}
+                {driver && (
+                  <View style={styles.driverInfoBanner}>
+                    <Image source={{ uri: driver.photoUrl }} style={styles.driverAvatarSmall} />
+                    <View style={styles.driverDetailsCol}>
+                      <Text style={styles.driverNameSmall}>{driver.name}</Text>
+                      <Text style={styles.driverVehiclePlate}>
+                        {driver.vehicleColor} {driver.vehicleMake} {driver.vehicleModel} •{' '}
+                        <Text style={styles.plateHighlight}>{driver.vehiclePlate}</Text>
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.callHotlineBtn}
+                      onPress={() => Linking.openURL('tel:+251918000000')}
+                    >
+                      <Phone size={16} color="#FFFFFF" />
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {/* Live Telematics Metrics (Distance, Duration & Connectivity) */}
+                {status === 'TRIP_STARTED' && (
+                  <View style={styles.telematicsGrid}>
+                    <View style={styles.telemetricBox}>
+                      <Compass size={18} color={theme.colors.primaryDark} />
+                      <Text style={styles.telemetricLabel}>Measured Distance</Text>
+                      <Text style={styles.telemetricValue}>{liveDistanceKm} km</Text>
+                    </View>
+                    <View style={styles.telemetricDivider} />
+                    <View style={styles.telemetricBox}>
+                      <Clock size={18} color={theme.colors.primaryDark} />
+                      <Text style={styles.telemetricLabel}>Journey Duration</Text>
+                      <Text style={styles.telemetricValue}>{getElapsedMinutes()} mins</Text>
+                    </View>
+                    <View style={styles.telemetricDivider} />
+                    <View style={styles.telemetricBox}>
+                      {networkState.isInternetReachable ? (
+                        <ShieldCheck size={18} color={theme.colors.success} />
+                      ) : (
+                        <WifiOff size={18} color="#B45309" />
+                      )}
+                      <Text style={styles.telemetricLabel}>Telematics</Text>
+                      <Text
+                        style={[
+                          styles.telemetricValue,
+                          {
+                            color: networkState.isInternetReachable ? theme.colors.success : '#B45309',
+                            fontSize: 12,
+                          },
+                        ]}
+                      >
+                        {networkState.isInternetReachable
+                          ? isGpsInterrupted
+                            ? 'Degraded'
+                            : networkState.networkType === 'wifi'
+                              ? 'Wi-Fi'
+                              : 'Mobile 4G'
+                          : `Offline (${pendingOfflineCount})`}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+
+                {/* Simulation buttons for fast demonstration */}
+                {status !== 'TRIP_STARTED' && (
+                  <TouchableOpacity
+                    style={styles.simulationBtn}
+                    onPress={simulateTripStart}
+                    activeOpacity={0.8}
+                  >
+                    <Sparkles size={14} color="#C9A227" />
+                    <Text style={styles.simulationBtnText}>Demo: Board Vehicle & Start Journey</Text>
+                  </TouchableOpacity>
+                )}
+
+                {status === 'TRIP_STARTED' && (
+                  <>
+                    <TouchableOpacity
+                      style={[styles.simulationBtn, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}
+                      onPress={simulateTripCompletion}
+                      activeOpacity={0.8}
+                    >
+                      <Sparkles size={14} color="#15803D" />
+                      <Text style={[styles.simulationBtnText, { color: '#15803D' }]}>
+                        Demo: Driver Ends Journey (Arrived at Destination)
+                      </Text>
+                    </TouchableOpacity>
+
+                    {/* Network Switching Simulation Controls (Acceptance Test Helpers) */}
+                    <View style={styles.networkSimContainer}>
+                      <Text style={styles.networkSimTitle}>Network Switching Controls (Test Suite):</Text>
+                      <View style={styles.networkSimRow}>
+                        <TouchableOpacity
+                          style={[
+                            styles.networkSimChip,
+                            networkState.networkType === 'wifi' && networkState.isInternetReachable && styles.networkSimChipActive,
+                          ]}
+                          onPress={() => networkService.simulateNetworkState('wifi', true)}
+                        >
+                          <Wifi size={12} color={networkState.networkType === 'wifi' ? '#FFFFFF' : theme.colors.text} />
+                          <Text style={[styles.networkSimChipText, networkState.networkType === 'wifi' && styles.networkSimChipTextActive]}>
+                            Wi-Fi
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[
+                            styles.networkSimChip,
+                            networkState.networkType === 'cellular_4g' && networkState.isInternetReachable && styles.networkSimChipActive,
+                          ]}
+                          onPress={() => networkService.simulateNetworkState('cellular_4g', true)}
+                        >
+                          <Radio size={12} color={networkState.networkType === 'cellular_4g' ? '#FFFFFF' : theme.colors.text} />
+                          <Text style={[styles.networkSimChipText, networkState.networkType === 'cellular_4g' && styles.networkSimChipTextActive]}>
+                            4G Mobile
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[
+                            styles.networkSimChip,
+                            !networkState.isInternetReachable && styles.networkSimChipActiveOffline,
+                          ]}
+                          onPress={() => networkService.simulateNetworkState('none', false)}
+                        >
+                          <WifiOff size={12} color={!networkState.isInternetReachable ? '#FFFFFF' : theme.colors.danger} />
+                          <Text style={[styles.networkSimChipText, !networkState.isInternetReachable && styles.networkSimChipTextActive]}>
+                            Offline Outage
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </>
+                )}
+              </View>
+            </>
+          )}
 
         {/* =========================================================================
             STAGE 5: TRIP COMPLETED -> DYNAMIC FARE CHECKOUT

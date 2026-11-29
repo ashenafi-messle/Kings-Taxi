@@ -15,6 +15,7 @@ export interface InteractiveMapProps {
   destinationCoords?: LocationCoordinates;
   driverCoords?: LocationCoordinates;
   driverBearing?: number;
+  trail?: LocationCoordinates[];
   onSelectCoordinates?: (coords: LocationCoordinates) => void;
   permissionGranted?: boolean;
   onRequestPermission?: () => void;

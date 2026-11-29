@@ -146,7 +146,7 @@ export default function DriverDashboardScreen() {
               {activeRide.passengerName} → {activeRide.destination}
             </Text>
             <Text style={styles.activeBannerMeta}>
-              Simulated distance: {activeTrip.simulatedDistanceKm.toFixed(2)} km • Tap to open Trip Screen
+              Distance: {(activeTrip.distanceMeters / 1000).toFixed(2)} km • Tap to open Trip Screen
             </Text>
           </Pressable>
         ) : null}

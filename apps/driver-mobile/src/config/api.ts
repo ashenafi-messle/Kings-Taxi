@@ -42,4 +42,9 @@ export const DRIVER_API_ENDPOINTS = {
   requestHistory: '/rides/requests/driver/history',
   acceptRequest: (id: string) => `/rides/requests/${id}/accept`,
   rejectRequest: (id: string) => `/rides/requests/${id}/reject`,
+  startTrip: (rideId: string) => `/trips/${rideId}/start`,
+  sendTripLocation: (rideId: string) => `/trips/${rideId}/location`,
+  completeTrip: (rideId: string) => `/trips/${rideId}/complete`,
+  tripTracking: (rideId: string) => `/trips/${rideId}/tracking`,
+  tripReceipt: (rideId: string) => `/trips/${rideId}/receipt`,
 } as const;

@@ -6,11 +6,28 @@ import {
   LocationValidationStatus,
   DestinationRevisionStatus,
   DriverAvailabilityStatus,
+  DriverVerificationStatus,
+  AccountStatus,
   ActorType,
   VehicleType,
 } from '@prisma/client';
 import { fareService } from '../fares/fare.service';
 import { logger } from '../../core/logging/logger';
+import { emitAvailabilityChanged, emitToDriver, emitToPassenger } from '../realtime/rideSocket';
+
+function isValidCoordinate(lat: unknown, lon: unknown): lat is number {
+  return (
+    typeof lat === 'number' &&
+    typeof lon === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180 &&
+    !(lat === 0 && lon === 0)
+  );
+}
 
 export interface LocationSampleInput {
   sampleId?: string;
@@ -34,14 +51,27 @@ export class TripService {
     driverId: string,
     initialLocation: { latitude: number; longitude: number; accuracy?: number }
   ) {
-    const booking = await prisma.booking.findUnique({
-      where: { id: rideId },
-      include: {
-        vehicle: true,
-        trip: true,
-        trackingSession: true,
-      },
-    });
+    if (!isValidCoordinate(initialLocation?.latitude, initialLocation?.longitude)) {
+      throw new Error('INVALID_COORDINATES: Valid GPS latitude and longitude are required to start trip');
+    }
+
+    const [booking, driver] = await Promise.all([
+      prisma.booking.findUnique({
+        where: { id: rideId },
+        include: {
+          vehicle: true,
+          trip: true,
+          trackingSession: true,
+          subcity: { select: { id: true, name: true } },
+        },
+      }),
+      prisma.driver.findFirst({
+        where: { id: driverId, deletedAt: null },
+        include: {
+          subcities: { select: { subcityId: true } },
+        },
+      }),
+    ]);
 
     if (!booking) {
       throw new Error('RIDE_NOT_FOUND: Ride does not exist');
@@ -51,8 +81,15 @@ export class TripService {
       throw new Error('UNAUTHORIZED_DRIVER: You are not assigned to this ride');
     }
 
+    if (
+      !driver ||
+      driver.accountStatus !== AccountStatus.ACTIVE ||
+      driver.verificationStatus !== DriverVerificationStatus.APPROVED
+    ) {
+      throw new Error('UNAUTHORIZED_DRIVER: Driver account is not eligible to start trips');
+    }
+
     if (booking.bookingStatus === BookingStatus.TRIP_STARTED) {
-      // Idempotent: return existing active ride
       return booking;
     }
 
@@ -65,7 +102,7 @@ export class TripService {
 
     const startedAt = new Date();
 
-    return prisma.$transaction(async (tx) => {
+    const updatedBooking = await prisma.$transaction(async (tx) => {
       // 1. Lock immutable TripFareSnapshot
       await tx.tripFareSnapshot.upsert({
         where: { bookingId: booking.id },
@@ -131,11 +168,22 @@ export class TripService {
         },
       });
 
-      await tx.trip.update({
+      await tx.trip.upsert({
         where: { bookingId: booking.id },
-        data: {
+        update: {
           tripStatus: TripStatus.IN_TRANSIT,
           startedAt,
+          startLatitude: initialLocation.latitude,
+          startLongitude: initialLocation.longitude,
+        },
+        create: {
+          bookingId: booking.id,
+          driverId,
+          vehicleId: booking.vehicleId || null,
+          tripStatus: TripStatus.IN_TRANSIT,
+          startedAt,
+          startLatitude: initialLocation.latitude,
+          startLongitude: initialLocation.longitude,
         },
       });
 
@@ -154,6 +202,7 @@ export class TripService {
       await tx.auditLog.create({
         data: {
           driverId,
+          passengerId: booking.passengerId,
           actorId: driverId,
           actorType: ActorType.DRIVER,
           action: 'JOURNEY_STARTED',
@@ -169,9 +218,43 @@ export class TripService {
           trackingSession: true,
           fareSnapshot: true,
           trip: true,
+          driver: { select: { id: true, fullName: true, profileImage: true, rating: true } },
+          vehicle: { select: { plateNumber: true, make: true, vehicleModel: true, vehicleColor: true, vehicleType: true } },
         },
       });
     });
+
+    const eventPayload = {
+      rideId: booking.id,
+      bookingReference: booking.bookingReference,
+      status: BookingStatus.TRIP_STARTED,
+      tripStatus: TripStatus.IN_TRANSIT,
+      startedAt: startedAt.toISOString(),
+      startLocation: initialLocation,
+      latestLocation: {
+        latitude: initialLocation.latitude,
+        longitude: initialLocation.longitude,
+        accuracy: initialLocation.accuracy ?? 5.0,
+        updatedAt: startedAt.toISOString(),
+      },
+      distanceMeters: 0,
+      durationSeconds: 0,
+      fareRates: rates,
+      driver: updatedBooking?.driver || null,
+      vehicle: updatedBooking?.vehicle || null,
+    };
+
+    emitToPassenger(booking.passengerId, 'trip:started', eventPayload);
+    emitToDriver(driverId, 'trip:started', eventPayload);
+    emitAvailabilityChanged({
+      driverId,
+      availabilityStatus: DriverAvailabilityStatus.ON_TRIP,
+      subcityIds: Array.from(
+        new Set([...(driver.primarySubcityId ? [driver.primarySubcityId] : []), ...driver.subcities.map((s) => s.subcityId)])
+      ),
+    });
+
+    return updatedBooking;
   }
 
   /**
@@ -184,11 +267,29 @@ export class TripService {
       return { success: true, processedCount: 0 };
     }
 
-    const session = await prisma.tripTrackingSession.findUnique({
-      where: { bookingId: rideId },
-    });
+    for (const s of samples) {
+      if (!isValidCoordinate(Number(s?.latitude), Number(s?.longitude))) {
+        throw new Error('INVALID_COORDINATES: GPS latitude and longitude must be valid coordinates');
+      }
+      if (s.accuracy !== undefined && (!Number.isFinite(Number(s.accuracy)) || Number(s.accuracy) < 0)) {
+        throw new Error('INVALID_COORDINATES: GPS accuracy must be a non-negative number');
+      }
+      if (!s.deviceTimestamp || Number.isNaN(new Date(s.deviceTimestamp).getTime())) {
+        throw new Error('INVALID_COORDINATES: Valid deviceTimestamp is required');
+      }
+    }
 
-    if (!session || session.status !== TrackingSessionStatus.ACTIVE) {
+    const [session, booking] = await Promise.all([
+      prisma.tripTrackingSession.findUnique({
+        where: { bookingId: rideId },
+      }),
+      prisma.booking.findUnique({
+        where: { id: rideId },
+        include: { fareSnapshot: true },
+      }),
+    ]);
+
+    if (!session || session.status !== TrackingSessionStatus.ACTIVE || !booking) {
       throw new Error('NO_ACTIVE_SESSION: No active tracking session found for this ride');
     }
 
@@ -291,9 +392,11 @@ export class TripService {
             stepDistance = Math.min(rawCrowDistance, 4000);
           }
         } else {
-          // Normal live interval
+          // Normal live interval: ignore stationary GPS drift (< 5m) and impossible leaps (> 45 m/s)
           if (calculatedSpeed > 45.0) {
             status = LocationValidationStatus.REJECTED_JUMP;
+            stepDistance = 0;
+          } else if (rawCrowDistance < 5) {
             stepDistance = 0;
           } else {
             stepDistance = rawCrowDistance;
@@ -359,14 +462,64 @@ export class TripService {
       }),
     ]);
 
+    const totalOfficialDistanceMeters = session.officialDistanceMeters + Math.round(additionalDistanceMeters);
+    const durationSeconds = Math.max(1, Math.round((Date.now() - session.startedAt.getTime()) / 1000));
+    const latestSample = freshSamples[freshSamples.length - 1];
+    const fareBreakdown = booking.fareSnapshot
+      ? fareService.computeFare(
+          {
+            baseFare: Number(booking.fareSnapshot.baseFare),
+            perKilometreRate: Number(booking.fareSnapshot.perKilometreRate),
+            perMinuteRate: Number(booking.fareSnapshot.perMinuteRate),
+            minimumFare: Number(booking.fareSnapshot.minimumFare),
+            currency: booking.fareSnapshot.currency,
+          },
+          totalOfficialDistanceMeters,
+          durationSeconds
+        )
+      : null;
+
+    if (currentLat !== null && currentLon !== null) {
+      const locationPayload = {
+        rideId,
+        latitude: currentLat,
+        longitude: currentLon,
+        accuracy: latestSample?.accuracy ?? null,
+        heading: latestSample?.heading ?? null,
+        speed: latestSample?.speed ?? null,
+        distanceMeters: totalOfficialDistanceMeters,
+        durationSeconds,
+        trackingQuality,
+        updatedAt: new Date(lastTimestamp).toISOString(),
+      };
+      emitToPassenger(booking.passengerId, 'trip:location:update', locationPayload);
+      emitToDriver(driverId, 'trip:location:update', locationPayload);
+    }
+
+    if (fareBreakdown) {
+      const farePayload = {
+        rideId,
+        distanceMeters: totalOfficialDistanceMeters,
+        durationSeconds,
+        fareBreakdown,
+      };
+      emitToPassenger(booking.passengerId, 'trip:fare:updated', farePayload);
+      emitToDriver(driverId, 'trip:fare:updated', farePayload);
+    }
+
     return {
       success: true,
       processedCount: freshSamples.length,
       duplicateCount: samples.length - freshSamples.length,
       validCount,
       additionalDistanceMeters: Math.round(additionalDistanceMeters),
-      totalOfficialDistanceMeters: session.officialDistanceMeters + Math.round(additionalDistanceMeters),
+      totalOfficialDistanceMeters,
+      durationSeconds,
+      lastLatitude: currentLat,
+      lastLongitude: currentLon,
+      lastLocationUpdateAt: new Date(lastTimestamp).toISOString(),
       trackingQuality,
+      fareBreakdown,
     };
   }
 
@@ -563,15 +716,40 @@ export class TripService {
    * Authoritative calculation: duration from server timestamps, distance from validated GPS samples,
    * pricing calculated from locked TripFareSnapshot.
    */
-  async completeJourney(rideId: string, driverId: string) {
-    const booking = await prisma.booking.findUnique({
-      where: { id: rideId },
-      include: {
-        trackingSession: true,
-        fareSnapshot: true,
-        trip: true,
-      },
-    });
+  async completeJourney(
+    rideId: string,
+    driverId: string,
+    finalLocation?: { latitude: number; longitude: number; accuracy?: number }
+  ) {
+    if (finalLocation && isValidCoordinate(finalLocation.latitude, finalLocation.longitude)) {
+      try {
+        await this.ingestLocationSamples(rideId, driverId, [
+          {
+            latitude: finalLocation.latitude,
+            longitude: finalLocation.longitude,
+            accuracy: finalLocation.accuracy ?? 10,
+            deviceTimestamp: new Date().toISOString(),
+          },
+        ]);
+      } catch {
+        // Non-fatal if session is already completing or sample is noisy
+      }
+    }
+
+    const [booking, driver] = await Promise.all([
+      prisma.booking.findUnique({
+        where: { id: rideId },
+        include: {
+          trackingSession: true,
+          fareSnapshot: true,
+          trip: true,
+        },
+      }),
+      prisma.driver.findFirst({
+        where: { id: driverId, deletedAt: null },
+        include: { subcities: { select: { subcityId: true } } },
+      }),
+    ]);
 
     if (!booking) {
       throw new Error('RIDE_NOT_FOUND: Ride does not exist');
@@ -583,7 +761,7 @@ export class TripService {
 
     if (booking.bookingStatus === BookingStatus.TRIP_COMPLETED) {
       // Idempotency: return already completed ride details
-      return this.getCompletedRideReceipt(rideId);
+      return this.getCompletedRideReceipt(rideId, driverId, 'DRIVER');
     }
 
     if (booking.bookingStatus !== BookingStatus.TRIP_STARTED) {
@@ -598,8 +776,8 @@ export class TripService {
     }
 
     const completedAt = new Date();
-    const durationSeconds = Math.max(60, Math.round((completedAt.getTime() - session.startedAt.getTime()) / 1000));
-    const finalDistanceMeters = session.officialDistanceMeters > 100 ? session.officialDistanceMeters : (booking.estimatedDistanceMeters || 1000);
+    const durationSeconds = Math.max(1, Math.round((completedAt.getTime() - session.startedAt.getTime()) / 1000));
+    const finalDistanceMeters = Math.max(0, session.officialDistanceMeters);
 
     const snapshotRates = {
       baseFare: Number(snapshot.baseFare),
@@ -611,7 +789,16 @@ export class TripService {
 
     const fareBreakdown = fareService.computeFare(snapshotRates, finalDistanceMeters, durationSeconds);
 
-    return prisma.$transaction(async (tx) => {
+    const endLat =
+      finalLocation && isValidCoordinate(finalLocation.latitude, finalLocation.longitude)
+        ? finalLocation.latitude
+        : session.lastLatitude ?? null;
+    const endLon =
+      finalLocation && isValidCoordinate(finalLocation.latitude, finalLocation.longitude)
+        ? finalLocation.longitude
+        : session.lastLongitude ?? null;
+
+    const result = await prisma.$transaction(async (tx) => {
       // 1. Finalize Tracking Session
       await tx.tripTrackingSession.update({
         where: { id: session.id },
@@ -646,13 +833,31 @@ export class TripService {
         },
       });
 
-      await tx.trip.update({
+      await tx.trip.upsert({
         where: { bookingId: booking.id },
-        data: {
+        update: {
           tripStatus: TripStatus.COMPLETED,
           completedAt,
+          endLatitude: endLat,
+          endLongitude: endLon,
           actualDistanceMeters: finalDistanceMeters,
           actualDurationSeconds: durationSeconds,
+          fareAmount: fareBreakdown.totalFare,
+        },
+        create: {
+          bookingId: booking.id,
+          driverId,
+          vehicleId: booking.vehicleId || null,
+          tripStatus: TripStatus.COMPLETED,
+          startedAt: session.startedAt,
+          completedAt,
+          startLatitude: booking.trip?.startLatitude ?? null,
+          startLongitude: booking.trip?.startLongitude ?? null,
+          endLatitude: endLat,
+          endLongitude: endLon,
+          actualDistanceMeters: finalDistanceMeters,
+          actualDurationSeconds: durationSeconds,
+          fareAmount: fareBreakdown.totalFare,
         },
       });
 
@@ -669,6 +874,7 @@ export class TripService {
       await tx.auditLog.create({
         data: {
           driverId,
+          passengerId: booking.passengerId,
           actorId: driverId,
           actorType: ActorType.DRIVER,
           action: 'JOURNEY_COMPLETED',
@@ -685,15 +891,188 @@ export class TripService {
       return {
         booking: updatedBooking,
         fareBreakdown,
+        distanceMeters: finalDistanceMeters,
+        durationSeconds,
+        completedAt: completedAt.toISOString(),
+        endLocation: endLat !== null && endLon !== null ? { latitude: endLat, longitude: endLon } : null,
       };
     });
+
+    const completedPayload = {
+      rideId: booking.id,
+      bookingReference: booking.bookingReference,
+      status: BookingStatus.TRIP_COMPLETED,
+      tripStatus: TripStatus.COMPLETED,
+      startedAt: session.startedAt.toISOString(),
+      completedAt: result.completedAt,
+      distanceMeters: result.distanceMeters,
+      durationSeconds: result.durationSeconds,
+      fareBreakdown: result.fareBreakdown,
+      endLocation: result.endLocation,
+    };
+
+    emitToPassenger(booking.passengerId, 'trip:completed', completedPayload);
+    emitToDriver(driverId, 'trip:completed', completedPayload);
+    emitToPassenger(booking.passengerId, 'trip:fare:updated', {
+      rideId: booking.id,
+      distanceMeters: result.distanceMeters,
+      durationSeconds: result.durationSeconds,
+      fareBreakdown: result.fareBreakdown,
+    });
+    emitAvailabilityChanged({
+      driverId,
+      availabilityStatus: DriverAvailabilityStatus.AVAILABLE,
+      subcityIds: driver
+        ? Array.from(
+            new Set([
+              ...(driver.primarySubcityId ? [driver.primarySubcityId] : []),
+              ...driver.subcities.map((s) => s.subcityId),
+            ])
+          )
+        : [],
+    });
+
+    return result;
+  }
+
+  /**
+   * Authoritative trip tracking snapshot for reconnection & live map sync.
+   * Strictly enforces passenger/driver ownership or admin access.
+   */
+  async getTripTrackingState(rideId: string, userId: string, role?: string) {
+    const booking = await prisma.booking.findUnique({
+      where: { id: rideId },
+      include: {
+        driver: {
+          select: {
+            id: true,
+            fullName: true,
+            profileImage: true,
+            rating: true,
+            totalTrips: true,
+            currentLatitude: true,
+            currentLongitude: true,
+            lastLocationUpdate: true,
+          },
+        },
+        vehicle: {
+          select: {
+            id: true,
+            plateNumber: true,
+            make: true,
+            vehicleModel: true,
+            vehicleColor: true,
+            vehicleType: true,
+          },
+        },
+        trip: true,
+        trackingSession: true,
+        fareSnapshot: true,
+      },
+    });
+
+    if (!booking) {
+      throw new Error('RIDE_NOT_FOUND: Ride does not exist');
+    }
+
+    const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
+    if (!isAdmin && booking.passengerId !== userId && booking.driverId !== userId) {
+      throw new Error('FORBIDDEN: You do not have permission to view tracking for this ride');
+    }
+
+    const session = booking.trackingSession;
+    const snapshot = booking.fareSnapshot;
+    const distanceMeters = session?.officialDistanceMeters ?? booking.trip?.actualDistanceMeters ?? 0;
+    const endTime = booking.completedAt?.getTime() || session?.endedAt?.getTime() || Date.now();
+    const startTime = booking.startedAt?.getTime() || session?.startedAt?.getTime() || endTime;
+    const durationSeconds =
+      booking.trip?.actualDurationSeconds ??
+      (booking.startedAt || session?.startedAt ? Math.max(0, Math.round((endTime - startTime) / 1000)) : 0);
+
+    const fareBreakdown = snapshot
+      ? fareService.computeFare(
+          {
+            baseFare: Number(snapshot.baseFare),
+            perKilometreRate: Number(snapshot.perKilometreRate),
+            perMinuteRate: Number(snapshot.perMinuteRate),
+            minimumFare: Number(snapshot.minimumFare),
+            currency: snapshot.currency,
+          },
+          distanceMeters,
+          durationSeconds
+        )
+      : null;
+
+    // Fetch bounded recent valid GPS trail for map route rendering (avoid full history load)
+    const recentSamples = session
+      ? await prisma.tripLocationSample.findMany({
+          where: {
+            trackingSessionId: session.id,
+            validationStatus: LocationValidationStatus.VALID,
+          },
+          orderBy: { sequenceNumber: 'desc' },
+          take: 60,
+          select: {
+            latitude: true,
+            longitude: true,
+            deviceTimestamp: true,
+          },
+        })
+      : [];
+
+    const latestLat = session?.lastLatitude ?? booking.driver?.currentLatitude ?? null;
+    const latestLon = session?.lastLongitude ?? booking.driver?.currentLongitude ?? null;
+
+    return {
+      rideId: booking.id,
+      bookingReference: booking.bookingReference,
+      status: booking.bookingStatus,
+      tripStatus: booking.trip?.tripStatus || null,
+      startedAt: (booking.startedAt || session?.startedAt)?.toISOString() || null,
+      completedAt: (booking.completedAt || session?.endedAt)?.toISOString() || null,
+      distanceMeters,
+      durationSeconds,
+      trackingQuality: session?.trackingQuality || 'GOOD',
+      latestLocation:
+        latestLat !== null && latestLon !== null
+          ? {
+              latitude: latestLat,
+              longitude: latestLon,
+              updatedAt: (session?.lastValidLocationAt || booking.driver?.lastLocationUpdate || new Date()).toISOString(),
+            }
+          : null,
+      startLocation:
+        booking.trip?.startLatitude !== null && booking.trip?.startLatitude !== undefined && booking.trip?.startLongitude !== null && booking.trip?.startLongitude !== undefined
+          ? { latitude: booking.trip.startLatitude, longitude: booking.trip.startLongitude }
+          : null,
+      endLocation:
+        booking.trip?.endLatitude !== null && booking.trip?.endLatitude !== undefined && booking.trip?.endLongitude !== null && booking.trip?.endLongitude !== undefined
+          ? { latitude: booking.trip.endLatitude, longitude: booking.trip.endLongitude }
+          : null,
+      trail: recentSamples
+        .reverse()
+        .map((s) => ({ latitude: s.latitude, longitude: s.longitude })),
+      pickupLocation: booking.pickupLocation,
+      destinationLocation: booking.destinationLocation,
+      fareBreakdown,
+      driver: booking.driver
+        ? {
+            id: booking.driver.id,
+            fullName: booking.driver.fullName,
+            profileImage: booking.driver.profileImage,
+            rating: booking.driver.rating,
+            totalTrips: booking.driver.totalTrips,
+          }
+        : null,
+      vehicle: booking.vehicle || null,
+    };
   }
 
   /**
    * Helper to fetch finalized receipt details
    */
-  async getCompletedRideReceipt(rideId: string) {
-    return prisma.booking.findUnique({
+  async getCompletedRideReceipt(rideId: string, userId?: string, role?: string) {
+    const receipt = await prisma.booking.findUnique({
       where: { id: rideId },
       include: {
         driver: {
@@ -710,6 +1089,13 @@ export class TripService {
         trackingSession: true,
       },
     });
+    if (!receipt) return null;
+    if (userId && role !== 'ADMIN' && role !== 'SUPER_ADMIN') {
+      if (receipt.passengerId !== userId && receipt.driverId !== userId) {
+        throw new Error('FORBIDDEN: You do not have permission to view this trip receipt');
+      }
+    }
+    return receipt;
   }
 }
 

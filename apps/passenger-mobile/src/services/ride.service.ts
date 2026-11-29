@@ -281,17 +281,17 @@ export class RideService {
       },
       driver: b.driver
         ? {
-            id: b.driver.id,
-            name: b.driver.fullName || 'Kings Taxi Driver',
-            phone: '',
-            rating: Number(b.driver.rating ?? 5.0),
-            totalTrips: Number(b.driver.totalTrips ?? 0),
-            photoUrl: b.driver.profileImage || mockDriver.photoUrl,
-            vehicleMake: b.driver.vehicle?.vehicleModel?.split(' ')[0] || 'Toyota',
-            vehicleModel: b.driver.vehicle?.vehicleModel || 'Corolla',
-            vehiclePlate: b.driver.vehicle?.plateNumber || '3-A00000',
-            vehicleColor: b.driver.vehicle?.vehicleColor || 'Silver',
-          }
+          id: b.driver.id,
+          name: b.driver.fullName || 'Kings Taxi Driver',
+          phone: '',
+          rating: Number(b.driver.rating ?? 5.0),
+          totalTrips: Number(b.driver.totalTrips ?? 0),
+          photoUrl: b.driver.profileImage || mockDriver.photoUrl,
+          vehicleMake: b.driver.vehicle?.vehicleModel?.split(' ')[0] || 'Toyota',
+          vehicleModel: b.driver.vehicle?.vehicleModel || 'Corolla',
+          vehiclePlate: b.driver.vehicle?.plateNumber || '3-A00000',
+          vehicleColor: b.driver.vehicle?.vehicleColor || 'Silver',
+        }
         : undefined,
       distanceKm: 0,
       estimatedDurationMins: 0,
@@ -369,6 +369,20 @@ export class RideService {
       success: true,
       data: res.data ? this.mapBackendRideRequest(res.data) : null,
     };
+  }
+
+  static async getTripTracking(rideId: string): Promise<ApiResponse<any>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    return requestWithAuth<any>(`/trips/${rideId}/tracking`);
+  }
+
+  static async getTripReceipt(rideId: string): Promise<ApiResponse<any>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    return requestWithAuth<any>(`/trips/${rideId}/receipt`);
   }
 
   /**

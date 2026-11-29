@@ -25,6 +25,7 @@ interface ActiveTripMapProps {
   destination: string;
   pickupCoords?: GeoPoint;
   destinationCoords?: GeoPoint;
+  trail?: GeoPoint[];
 }
 
 const HAS_GOOGLE_MAPS_CONFIG = Boolean(process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY);
@@ -34,6 +35,7 @@ export const ActiveTripMap: React.FC<ActiveTripMapProps> = ({
   destination,
   pickupCoords,
   destinationCoords,
+  trail,
 }) => {
   const { status, coords, errorMessage, retry } = useForegroundGps(true);
   const mapRef = useRef<MapView | null>(null);
@@ -175,23 +177,29 @@ export const ActiveTripMap: React.FC<ActiveTripMapProps> = ({
           />
         ) : null}
 
-        {/* Clearly Labeled Mock Straight-Line Route (No Road Navigation API) */}
-        {mockRoutePoints ? (
+        {/* Real Recorded GPS Trail */}
+        {trail && trail.length >= 2 ? (
+          <Polyline
+            coordinates={trail}
+            strokeColor="#111111"
+            strokeWidth={4}
+          />
+        ) : mockRoutePoints ? (
           <Polyline
             coordinates={mockRoutePoints}
-            strokeColor="#111111"
-            strokeWidth={3}
+            strokeColor="#6B7280"
+            strokeWidth={2}
             lineDashPattern={[8, 6]}
           />
         ) : null}
       </MapView>
 
-      {/* Top Overlay: GPS Accuracy & Mock Route Distinction */}
+      {/* Top Overlay: Real GPS Accuracy */}
       <View style={styles.overlayTop}>
         <View style={styles.gpsBadge}>
           <View style={styles.gpsDot} />
           <Text style={styles.gpsBadgeText}>
-            LIVE GPS {coords.accuracy ? `(±${Math.round(coords.accuracy)}m)` : ''} • MOCK ROUTE
+            LIVE GPS {coords.accuracy ? `(±${Math.round(coords.accuracy)}m)` : ''}
           </Text>
         </View>
 

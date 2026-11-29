@@ -2,17 +2,43 @@ import { create } from 'zustand';
 import {
   ActiveTripSession,
   AuthSession,
+  CompletedTripSummary,
   DriverLanguage,
   DriverProfile,
+  GeoPoint,
   RideCategory,
   RideItem,
   RideStatus,
 } from '../types/driver.types';
-import { calculateDemoFare } from '../services/mockDriverService';
 import { logoutDriver, restoreDriverSession } from '../services/driverAuthService';
 import { registerSessionExpiredHandler } from '../services/apiClient';
-import { BackendRideRequestDto, driverRideService } from '../services/driverRideService';
+import {
+  BackendRideRequestDto,
+  driverRideService,
+  GpsSamplePayload,
+  TripTrackingDto,
+} from '../services/driverRideService';
 import { driverSocketClient } from '../services/driverSocketService';
+
+let queuedGpsSamples: GpsSamplePayload[] = [];
+let isFlushingGps = false;
+
+function mapTrackingToActiveTrip(t: TripTrackingDto): ActiveTripSession {
+  const startedAtMs = t.startedAt ? new Date(t.startedAt).getTime() : Date.now();
+  return {
+    rideId: t.rideId,
+    startedAtMs,
+    elapsedSeconds: t.durationSeconds || Math.max(0, Math.round((Date.now() - startedAtMs) / 1000)),
+    distanceMeters: t.distanceMeters || 0,
+    trackingQuality: t.trackingQuality || 'GOOD',
+    latestLocation: t.latestLocation
+      ? { latitude: t.latestLocation.latitude, longitude: t.latestLocation.longitude }
+      : null,
+    trail: t.trail || [],
+    fareBreakdown: t.fareBreakdown || null,
+    pendingSamplesCount: queuedGpsSamples.length,
+  };
+}
 
 function mapBackendStatus(status: string): RideStatus {
   switch (status) {
@@ -88,6 +114,7 @@ interface DriverStoreState {
   selectedRideTab: RideCategory;
   rides: RideItem[];
   activeTrip: ActiveTripSession | null;
+  lastCompletedTripSummary: CompletedTripSummary | null;
   language: DriverLanguage;
   pushAlertsEnabled: boolean;
   soundAlertsEnabled: boolean;
@@ -102,9 +129,16 @@ interface DriverStoreState {
   setSelectedRideTab: (tab: RideCategory) => void;
   acceptRideRequest: (rideId: string) => Promise<{ ok: boolean; error?: string }>;
   rejectRideRequest: (rideId: string, reason?: string) => Promise<{ ok: boolean; error?: string }>;
-  startTrip: (rideId: string) => { ok: boolean; error?: string };
-  tickActiveTrip: () => void;
-  endActiveTrip: () => { ok: boolean; rideId?: string; error?: string };
+  startTrip: (
+    rideId: string,
+    coords: { latitude: number; longitude: number; accuracy?: number }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  submitGpsSample: (rideId: string, sample: GpsSamplePayload) => Promise<void>;
+  syncActiveTrip: (rideId: string) => Promise<void>;
+  endActiveTrip: (
+    finalCoords?: { latitude: number; longitude: number; accuracy?: number }
+  ) => Promise<{ ok: boolean; rideId?: string; error?: string }>;
+  clearCompletedTripSummary: () => void;
   submitRidePayment: (rideId: string, institutionName: string, transactionReference: string) => void;
   completeCheckout: (rideId: string) => void;
   setLanguage: (lang: DriverLanguage) => void;
@@ -130,6 +164,7 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
   selectedRideTab: 'PENDING',
   rides: [],
   activeTrip: null,
+  lastCompletedTripSummary: null,
   language: 'en',
   pushAlertsEnabled: true,
   soundAlertsEnabled: true,
@@ -252,9 +287,20 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
         mergedMap.set(dto.id, mapDtoToRideItem(dto));
       }
 
+      let restoredActiveTrip: ActiveTripSession | null = null;
+      if (current && current.status === 'TRIP_STARTED') {
+        try {
+          const tracking = await driverRideService.getTripTracking(current.id);
+          restoredActiveTrip = mapTrackingToActiveTrip(tracking);
+        } catch {
+          restoredActiveTrip = get().activeTrip;
+        }
+      }
+
       set({
         isOnline: avail.isOnline,
         rides: Array.from(mergedMap.values()),
+        activeTrip: restoredActiveTrip,
         isSyncingRides: false,
       });
     } catch (err: any) {
@@ -352,99 +398,168 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
     }
   },
 
-  startTrip: (rideId) => {
+  startTrip: async (rideId, coords) => {
     const state = get();
-    if (state.activeTrip) {
+    if (state.activeTrip && state.activeTrip.rideId !== rideId) {
       return {
         ok: false,
         error: 'An active trip is already in progress. End the current trip before starting another.',
       };
     }
 
-    const target = state.rides.find((r) => r.id === rideId);
-    if (!target) return { ok: false, error: 'Ride not found.' };
-    if (target.status !== 'PENDING' && target.status !== 'CONFIRMED') {
-      return { ok: false, error: 'Only pending or confirmed rides can be started.' };
-    }
+    try {
+      const started = await driverRideService.startTrip(rideId, coords);
+      const startedAtMs = started?.startedAt ? new Date(started.startedAt).getTime() : Date.now();
+      const startPt: GeoPoint = { latitude: coords.latitude, longitude: coords.longitude };
+      queuedGpsSamples = [];
 
-    set({
-      rides: state.rides.map((r) =>
-        r.id === rideId ? { ...r, status: 'IN_PROGRESS' } : r
-      ),
-      activeTrip: {
-        rideId,
-        startedAtMs: Date.now(),
-        elapsedSeconds: 0,
-        simulatedDistanceKm: 0.2,
-        currentProgressPct: 8,
-        isSimulating: true,
-      },
-    });
-    return { ok: true };
+      set((s) => ({
+        isOnline: false,
+        lastCompletedTripSummary: null,
+        rides: s.rides.map((r) =>
+          r.id === rideId ? { ...r, status: 'IN_PROGRESS' } : r
+        ),
+        activeTrip: {
+          rideId,
+          startedAtMs,
+          elapsedSeconds: 0,
+          distanceMeters: 0,
+          trackingQuality: 'GOOD',
+          latestLocation: startPt,
+          trail: [startPt],
+          fareBreakdown: null,
+          pendingSamplesCount: 0,
+        },
+      }));
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Unable to start trip.' };
+    }
   },
 
-  tickActiveTrip: () =>
-    set((state) => {
-      if (!state.activeTrip || !state.activeTrip.isSimulating) return state;
-      const ride = state.rides.find((r) => r.id === state.activeTrip?.rideId);
-      const maxDist = ride && ride.estimatedDistanceKm > 0 ? ride.estimatedDistanceKm : 12;
-      const nextSeconds = state.activeTrip.elapsedSeconds + 1;
-      const nextDist = Math.min(
-        maxDist,
-        Number((state.activeTrip.simulatedDistanceKm + 0.08).toFixed(2))
-      );
-      const nextPct = Math.min(96, Math.max(8, Math.round((nextDist / Math.max(1, maxDist)) * 100)));
+  submitGpsSample: async (rideId, sample) => {
+    const active = get().activeTrip;
+    if (!active || active.rideId !== rideId) return;
 
+    queuedGpsSamples.push(sample);
+    const point: GeoPoint = { latitude: sample.latitude, longitude: sample.longitude };
+    set((s) => {
+      if (!s.activeTrip || s.activeTrip.rideId !== rideId) return s;
+      const lastTrail = s.activeTrip.trail[s.activeTrip.trail.length - 1];
+      const nextTrail =
+        lastTrail &&
+        lastTrail.latitude === point.latitude &&
+        lastTrail.longitude === point.longitude
+          ? s.activeTrip.trail
+          : [...s.activeTrip.trail.slice(-120), point];
       return {
         activeTrip: {
-          ...state.activeTrip,
-          elapsedSeconds: nextSeconds,
-          simulatedDistanceKm: nextDist,
-          currentProgressPct: nextPct,
+          ...s.activeTrip,
+          latestLocation: point,
+          trail: nextTrail,
+          pendingSamplesCount: queuedGpsSamples.length,
         },
       };
-    }),
-
-  endActiveTrip: () => {
-    const state = get();
-    if (!state.activeTrip) return { ok: false, error: 'No active trip in progress.' };
-    const ride = state.rides.find((r) => r.id === state.activeTrip?.rideId);
-    if (!ride) return { ok: false, error: 'Active ride record not found.' };
-
-    const actualDist = Math.max(1.2, Number(state.activeTrip.simulatedDistanceKm.toFixed(1)));
-    const actualMin = Math.max(4, Math.round(state.activeTrip.elapsedSeconds / 60));
-    const fare = calculateDemoFare(actualDist, actualMin);
-
-    set({
-      activeTrip: null,
-      rides: state.rides.map((r) =>
-        r.id === ride.id
-          ? {
-              ...r,
-              status: 'AWAITING_PAYMENT',
-              actualDistanceKm: fare.distanceKm,
-              actualDurationMin: fare.durationMin,
-              finalFareETB: fare.totalFareETB,
-              paymentVerificationStatus: 'UNSUBMITTED',
-            }
-          : r
-      ),
     });
 
-    return { ok: true, rideId: ride.id };
+    if (isFlushingGps) return;
+    isFlushingGps = true;
+    try {
+      while (queuedGpsSamples.length > 0) {
+        const batch = queuedGpsSamples.slice(0, 20);
+        const res = await driverRideService.sendTripLocation(rideId, batch);
+        queuedGpsSamples = queuedGpsSamples.slice(batch.length);
+        set((s) => {
+          if (!s.activeTrip || s.activeTrip.rideId !== rideId) return s;
+          return {
+            activeTrip: {
+              ...s.activeTrip,
+              distanceMeters: res.totalOfficialDistanceMeters,
+              elapsedSeconds: res.durationSeconds,
+              trackingQuality: res.trackingQuality,
+              fareBreakdown: res.fareBreakdown || s.activeTrip.fareBreakdown,
+              pendingSamplesCount: queuedGpsSamples.length,
+            },
+          };
+        });
+      }
+    } catch {
+      // Keep unsent samples in queuedGpsSamples for automatic retry on next fix
+    } finally {
+      isFlushingGps = false;
+    }
   },
+
+  syncActiveTrip: async (rideId) => {
+    try {
+      const tracking = await driverRideService.getTripTracking(rideId);
+      if (tracking.status === 'TRIP_STARTED') {
+        set({ activeTrip: mapTrackingToActiveTrip(tracking) });
+      } else if (tracking.status === 'TRIP_COMPLETED') {
+        set({ activeTrip: null });
+      }
+    } catch {
+      // Non-fatal
+    }
+  },
+
+  endActiveTrip: async (finalCoords) => {
+    const state = get();
+    if (!state.activeTrip) return { ok: false, error: 'No active trip in progress.' };
+    const rideId = state.activeTrip.rideId;
+    const ride = state.rides.find((r) => r.id === rideId);
+
+    try {
+      const res = await driverRideService.completeTrip(rideId, finalCoords);
+      queuedGpsSamples = [];
+      const summary: CompletedTripSummary = {
+        rideId,
+        referenceCode: ride?.referenceCode,
+        passengerName: ride?.passengerName,
+        distanceMeters: res.distanceMeters,
+        durationSeconds: res.durationSeconds,
+        completedAt: res.completedAt,
+        fareBreakdown: res.fareBreakdown,
+      };
+
+      set((s) => ({
+        activeTrip: null,
+        lastCompletedTripSummary: summary,
+        isOnline: true,
+        rides: s.rides.map((r) =>
+          r.id === rideId
+            ? {
+                ...r,
+                status: 'COMPLETED',
+                actualDistanceKm: res.fareBreakdown.distanceKm,
+                actualDurationMin: res.fareBreakdown.durationMinutes,
+                finalFareETB: res.fareBreakdown.totalFare,
+                completedAt: res.completedAt,
+              }
+            : r
+        ),
+      }));
+
+      void get().syncDriverState();
+      return { ok: true, rideId };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Unable to complete trip.' };
+    }
+  },
+
+  clearCompletedTripSummary: () => set({ lastCompletedTripSummary: null }),
 
   submitRidePayment: (rideId, institutionName, transactionReference) =>
     set((state) => ({
       rides: state.rides.map((r) =>
         r.id === rideId
           ? {
-              ...r,
-              status: 'PAYMENT_PENDING_VERIFICATION',
-              paymentInstitution: institutionName,
-              paymentReference: transactionReference.trim(),
-              paymentVerificationStatus: 'PENDING_VERIFICATION',
-            }
+            ...r,
+            status: 'PAYMENT_PENDING_VERIFICATION',
+            paymentInstitution: institutionName,
+            paymentReference: transactionReference.trim(),
+            paymentVerificationStatus: 'PENDING_VERIFICATION',
+          }
           : r
       ),
     })),
@@ -455,10 +570,10 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
       rides: state.rides.map((r) =>
         r.id === rideId
           ? {
-              ...r,
-              status: 'COMPLETED',
-              completedAt: 'Just now',
-            }
+            ...r,
+            status: 'COMPLETED',
+            completedAt: 'Just now',
+          }
           : r
       ),
     })),

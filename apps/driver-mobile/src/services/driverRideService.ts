@@ -35,6 +35,49 @@ export interface DriverAvailabilityStateDto {
   activeRequest: { id: string; bookingReference: string; bookingStatus: string; expiresAt: string | null } | null;
 }
 
+export interface TripFareBreakdownDto {
+  baseFare: number;
+  perKilometreRate: number;
+  perMinuteRate: number;
+  minimumFare: number;
+  distanceMeters: number;
+  distanceKm: number;
+  durationSeconds: number;
+  durationMinutes: number;
+  distanceFare: number;
+  timeFare: number;
+  totalFare: number;
+  currency: string;
+}
+
+export interface TripTrackingDto {
+  rideId: string;
+  bookingReference: string;
+  status: string;
+  tripStatus: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  distanceMeters: number;
+  durationSeconds: number;
+  trackingQuality: string;
+  latestLocation: { latitude: number; longitude: number; updatedAt: string } | null;
+  startLocation: { latitude: number; longitude: number } | null;
+  endLocation: { latitude: number; longitude: number } | null;
+  trail: Array<{ latitude: number; longitude: number }>;
+  pickupLocation: string;
+  destinationLocation: string;
+  fareBreakdown: TripFareBreakdownDto | null;
+}
+
+export interface GpsSamplePayload {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  speed?: number | null;
+  heading?: number | null;
+  deviceTimestamp: string;
+}
+
 export const driverRideService = {
   getMyAvailability(): Promise<DriverAvailabilityStateDto> {
     return driverApiRequest<DriverAvailabilityStateDto>(DRIVER_API_ENDPOINTS.availabilityMe, {
@@ -85,6 +128,56 @@ export const driverRideService = {
     return driverApiRequest<BackendRideRequestDto>(DRIVER_API_ENDPOINTS.rejectRequest(requestId), {
       method: 'POST',
       body: JSON.stringify({ reason }),
+    });
+  },
+
+  startTrip(
+    rideId: string,
+    coords: { latitude: number; longitude: number; accuracy?: number }
+  ): Promise<any> {
+    return driverApiRequest<any>(DRIVER_API_ENDPOINTS.startTrip(rideId), {
+      method: 'POST',
+      body: JSON.stringify(coords),
+    });
+  },
+
+  sendTripLocation(
+    rideId: string,
+    samples: GpsSamplePayload[]
+  ): Promise<{
+    processedCount: number;
+    totalOfficialDistanceMeters: number;
+    durationSeconds: number;
+    lastLatitude: number | null;
+    lastLongitude: number | null;
+    trackingQuality: string;
+    fareBreakdown: TripFareBreakdownDto | null;
+  }> {
+    return driverApiRequest(DRIVER_API_ENDPOINTS.sendTripLocation(rideId), {
+      method: 'POST',
+      body: JSON.stringify({ samples }),
+    });
+  },
+
+  completeTrip(
+    rideId: string,
+    finalLocation?: { latitude: number; longitude: number; accuracy?: number }
+  ): Promise<{
+    booking: any;
+    fareBreakdown: TripFareBreakdownDto;
+    distanceMeters: number;
+    durationSeconds: number;
+    completedAt: string;
+  }> {
+    return driverApiRequest(DRIVER_API_ENDPOINTS.completeTrip(rideId), {
+      method: 'POST',
+      body: JSON.stringify(finalLocation || {}),
+    });
+  },
+
+  getTripTracking(rideId: string): Promise<TripTrackingDto> {
+    return driverApiRequest<TripTrackingDto>(DRIVER_API_ENDPOINTS.tripTracking(rideId), {
+      method: 'GET',
     });
   },
 };
