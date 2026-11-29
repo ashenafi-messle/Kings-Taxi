@@ -26,6 +26,7 @@ interface ActiveTripMapProps {
   pickupCoords?: GeoPoint;
   destinationCoords?: GeoPoint;
   trail?: GeoPoint[];
+  plannedRoute?: GeoPoint[] | null;
 }
 
 const HAS_GOOGLE_MAPS_CONFIG = Boolean(process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY);
@@ -36,6 +37,7 @@ export const ActiveTripMap: React.FC<ActiveTripMapProps> = ({
   pickupCoords,
   destinationCoords,
   trail,
+  plannedRoute,
 }) => {
   const { status, coords, errorMessage, retry } = useForegroundGps(true);
   const mapRef = useRef<MapView | null>(null);
@@ -89,8 +91,8 @@ export const ActiveTripMap: React.FC<ActiveTripMapProps> = ({
           {status === 'denied'
             ? 'Location Permission Denied'
             : status === 'services_disabled'
-            ? 'Location Services Disabled'
-            : 'GPS Location Unavailable'}
+              ? 'Location Services Disabled'
+              : 'GPS Location Unavailable'}
         </Text>
         <Text style={styles.stateSubtitle}>
           {errorMessage || 'Enable foreground GPS access to view your live position on the map.'}
@@ -177,19 +179,22 @@ export const ActiveTripMap: React.FC<ActiveTripMapProps> = ({
           />
         ) : null}
 
+        {/* Planned OpenRouteService Road Route (when available) */}
+        {plannedRoute && plannedRoute.length >= 2 ? (
+          <Polyline
+            coordinates={plannedRoute}
+            strokeColor="#2563EB"
+            strokeWidth={3}
+            lineDashPattern={[6, 4]}
+          />
+        ) : null}
+
         {/* Real Recorded GPS Trail */}
         {trail && trail.length >= 2 ? (
           <Polyline
             coordinates={trail}
             strokeColor="#111111"
             strokeWidth={4}
-          />
-        ) : mockRoutePoints ? (
-          <Polyline
-            coordinates={mockRoutePoints}
-            strokeColor="#6B7280"
-            strokeWidth={2}
-            lineDashPattern={[8, 6]}
           />
         ) : null}
       </MapView>

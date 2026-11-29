@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { tripService } from './trip.service';
 import { ApiResponse } from '../../core/response/apiResponse';
 import { logger } from '../../core/logging/logger';
+import { AppError } from '../../core/errors/appError';
 
 export class TripController {
   /**
@@ -269,6 +270,39 @@ export class TripController {
       }
       logger.error({ err }, 'Failed to get receipt');
       ApiResponse.serverError(res, 'Unable to retrieve receipt');
+    }
+  }
+
+  /**
+   * POST /api/v1/trips/:rideId/route
+   */
+  async calculateRoute(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.sub;
+      const role = req.user?.role;
+      const { rideId } = req.params;
+      const { startLatitude, startLongitude, endLatitude, endLongitude } = req.body || {};
+
+      if (!userId) {
+        ApiResponse.unauthorized(res, 'Authentication required');
+        return;
+      }
+
+      const route = await tripService.getTripRoute(rideId, userId, role, {
+        startLatitude: startLatitude !== undefined ? Number(startLatitude) : undefined,
+        startLongitude: startLongitude !== undefined ? Number(startLongitude) : undefined,
+        endLatitude: endLatitude !== undefined ? Number(endLatitude) : undefined,
+        endLongitude: endLongitude !== undefined ? Number(endLongitude) : undefined,
+      });
+
+      ApiResponse.success(res, route, 'Road route calculated successfully');
+    } catch (err: any) {
+      if (err instanceof AppError) {
+        ApiResponse.error(res, err.code || 'ROUTING_ERROR', err.message, err.statusCode);
+        return;
+      }
+      logger.error({ err: err?.message }, 'Failed to calculate trip route');
+      ApiResponse.serverError(res, 'Unable to calculate road route');
     }
   }
 }

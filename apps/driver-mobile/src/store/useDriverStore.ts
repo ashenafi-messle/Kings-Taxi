@@ -135,6 +135,10 @@ interface DriverStoreState {
   ) => Promise<{ ok: boolean; error?: string }>;
   submitGpsSample: (rideId: string, sample: GpsSamplePayload) => Promise<void>;
   syncActiveTrip: (rideId: string) => Promise<void>;
+  fetchActiveTripRoute: (
+    rideId: string,
+    coords?: { startLatitude?: number; startLongitude?: number; endLatitude?: number; endLongitude?: number }
+  ) => Promise<void>;
   endActiveTrip: (
     finalCoords?: { latitude: number; longitude: number; accuracy?: number }
   ) => Promise<{ ok: boolean; rideId?: string; error?: string }>;
@@ -448,8 +452,8 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
       const lastTrail = s.activeTrip.trail[s.activeTrip.trail.length - 1];
       const nextTrail =
         lastTrail &&
-        lastTrail.latitude === point.latitude &&
-        lastTrail.longitude === point.longitude
+          lastTrail.latitude === point.latitude &&
+          lastTrail.longitude === point.longitude
           ? s.activeTrip.trail
           : [...s.activeTrip.trail.slice(-120), point];
       return {
@@ -494,12 +498,38 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
     try {
       const tracking = await driverRideService.getTripTracking(rideId);
       if (tracking.status === 'TRIP_STARTED') {
-        set({ activeTrip: mapTrackingToActiveTrip(tracking) });
+        set((s) => ({
+          activeTrip: {
+            ...mapTrackingToActiveTrip(tracking),
+            plannedRoute: s.activeTrip?.plannedRoute || null,
+          },
+        }));
       } else if (tracking.status === 'TRIP_COMPLETED') {
         set({ activeTrip: null });
       }
     } catch {
       // Non-fatal
+    }
+  },
+
+  fetchActiveTripRoute: async (rideId, coords) => {
+    try {
+      const route = await driverRideService.getTripRoute(rideId, coords);
+      set((s) => {
+        if (!s.activeTrip || s.activeTrip.rideId !== rideId) return s;
+        return {
+          activeTrip: {
+            ...s.activeTrip,
+            plannedRoute: {
+              coordinates: route.coordinates,
+              plannedDistanceMeters: route.plannedDistanceMeters,
+              estimatedDurationSeconds: route.estimatedDurationSeconds,
+            },
+          },
+        };
+      });
+    } catch {
+      // Non-fatal: GPS tracking & fare calculation remain independent of road routing
     }
   },
 
@@ -529,13 +559,13 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
         rides: s.rides.map((r) =>
           r.id === rideId
             ? {
-                ...r,
-                status: 'COMPLETED',
-                actualDistanceKm: res.fareBreakdown.distanceKm,
-                actualDurationMin: res.fareBreakdown.durationMinutes,
-                finalFareETB: res.fareBreakdown.totalFare,
-                completedAt: res.completedAt,
-              }
+              ...r,
+              status: 'COMPLETED',
+              actualDistanceKm: res.fareBreakdown.distanceKm,
+              actualDurationMin: res.fareBreakdown.durationMinutes,
+              finalFareETB: res.fareBreakdown.totalFare,
+              completedAt: res.completedAt,
+            }
             : r
         ),
       }));

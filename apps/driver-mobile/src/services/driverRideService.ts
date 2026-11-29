@@ -69,6 +69,17 @@ export interface TripTrackingDto {
   fareBreakdown: TripFareBreakdownDto | null;
 }
 
+export interface TripRouteDto {
+  rideId: string;
+  provider: string;
+  coordinates: Array<{ latitude: number; longitude: number }>;
+  plannedDistanceMeters: number;
+  estimatedDurationSeconds: number;
+  actualDistanceMeters: number;
+  actualDurationSeconds: number;
+  cached: boolean;
+}
+
 export interface GpsSamplePayload {
   latitude: number;
   longitude: number;
@@ -178,6 +189,16 @@ export const driverRideService = {
   getTripTracking(rideId: string): Promise<TripTrackingDto> {
     return driverApiRequest<TripTrackingDto>(DRIVER_API_ENDPOINTS.tripTracking(rideId), {
       method: 'GET',
+    });
+  },
+
+  getTripRoute(
+    rideId: string,
+    coords?: { startLatitude?: number; startLongitude?: number; endLatitude?: number; endLongitude?: number }
+  ): Promise<TripRouteDto> {
+    return driverApiRequest<TripRouteDto>(DRIVER_API_ENDPOINTS.tripRoute(rideId), {
+      method: 'POST',
+      body: JSON.stringify(coords || {}),
     });
   },
 };

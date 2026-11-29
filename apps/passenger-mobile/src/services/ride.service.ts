@@ -385,6 +385,16 @@ export class RideService {
     return requestWithAuth<any>(`/trips/${rideId}/receipt`);
   }
 
+  static async getTripRoute(rideId: string): Promise<ApiResponse<any>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    return requestWithAuth<any>(`/trips/${rideId}/route`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
   /**
    * Select vehicle after driver approves the ride request
    */

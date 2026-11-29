@@ -46,5 +46,6 @@ export const DRIVER_API_ENDPOINTS = {
   sendTripLocation: (rideId: string) => `/trips/${rideId}/location`,
   completeTrip: (rideId: string) => `/trips/${rideId}/complete`,
   tripTracking: (rideId: string) => `/trips/${rideId}/tracking`,
+  tripRoute: (rideId: string) => `/trips/${rideId}/route`,
   tripReceipt: (rideId: string) => `/trips/${rideId}/receipt`,
 } as const;

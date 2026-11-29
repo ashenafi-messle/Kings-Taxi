@@ -115,6 +115,11 @@ export interface ActiveTripSession {
   trackingQuality: 'GOOD' | 'INTERRUPTED' | string;
   latestLocation: GeoPoint | null;
   trail: GeoPoint[];
+  plannedRoute?: {
+    coordinates: GeoPoint[];
+    plannedDistanceMeters: number;
+    estimatedDurationSeconds: number;
+  } | null;
   fareBreakdown: TripFareBreakdown | null;
   pendingSamplesCount: number;
   /** @deprecated kept only for type compatibility if referenced */

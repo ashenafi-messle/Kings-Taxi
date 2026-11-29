@@ -44,6 +44,12 @@ interface RideState {
   // Active Journey Telematics, Dynamic Fare & Revision State
   activeTracking: TripTrackingSessionInfo | null;
   tripTrail: LocationCoordinates[];
+  plannedRoute: {
+    coordinates: LocationCoordinates[];
+    plannedDistanceMeters: number;
+    estimatedDurationSeconds: number;
+  } | null;
+  lastRouteFetchAtMs: number;
   destinationRevision: RideDestinationRevisionInfo | null;
   finalFareBreakdown: TripFareBreakdown | null;
   journeyDistanceMeters: number;
@@ -84,6 +90,7 @@ interface RideState {
   applyTripFareUpdated: (payload: any) => void;
   applyTripCompleted: (payload: any) => void;
   applyTripTrackingSync: (payload: any) => void;
+  fetchTripRoute: (rideId: string, force?: boolean) => Promise<void>;
   requestDestinationChange: (
     newDestination: string,
     newCoords: { latitude: number; longitude: number }
@@ -113,6 +120,8 @@ export const useRideStore = create<RideState>((set, get) => ({
   fareEstimate: null,
   activeTracking: null,
   tripTrail: [],
+  plannedRoute: null,
+  lastRouteFetchAtMs: 0,
   destinationRevision: null,
   finalFareBreakdown: null,
   journeyDistanceMeters: 0,
@@ -645,21 +654,21 @@ export const useRideStore = create<RideState>((set, get) => ({
       tripTrail: startCoords,
       activeTracking: lat !== undefined && lon !== undefined
         ? {
-            id: payload.rideId,
-            status: 'ACTIVE',
-            trackingQuality: 'GOOD',
-            officialDistanceMeters: payload.distanceMeters ?? 0,
-            lastLatitude: lat,
-            lastLongitude: lon,
-            interruptionCount: 0,
-          }
+          id: payload.rideId,
+          status: 'ACTIVE',
+          trackingQuality: 'GOOD',
+          officialDistanceMeters: payload.distanceMeters ?? 0,
+          lastLatitude: lat,
+          lastLongitude: lon,
+          interruptionCount: 0,
+        }
         : get().activeTracking,
       currentRide: current
         ? {
-            ...current,
-            status: 'TRIP_STARTED',
-            startedAt: payload.startedAt || current.startedAt || new Date().toISOString(),
-          }
+          ...current,
+          status: 'TRIP_STARTED',
+          startedAt: payload.startedAt || current.startedAt || new Date().toISOString(),
+        }
         : current,
     });
   },
@@ -761,16 +770,16 @@ export const useRideStore = create<RideState>((set, get) => ({
       payload.status === 'TRIP_STARTED'
         ? 'TRIP_STARTED'
         : payload.status === 'TRIP_COMPLETED'
-        ? 'TRIP_COMPLETED'
-        : payload.status === 'DRIVER_ASSIGNED'
-        ? 'DRIVER_APPROVED'
-        : payload.status === 'CANCELLED'
-        ? 'CANCELLED'
-        : payload.status === 'REJECTED'
-        ? 'REJECTED'
-        : payload.status === 'EXPIRED'
-        ? 'EXPIRED'
-        : 'WAITING_FOR_DRIVER';
+          ? 'TRIP_COMPLETED'
+          : payload.status === 'DRIVER_ASSIGNED'
+            ? 'DRIVER_APPROVED'
+            : payload.status === 'CANCELLED'
+              ? 'CANCELLED'
+              : payload.status === 'REJECTED'
+                ? 'REJECTED'
+                : payload.status === 'EXPIRED'
+                  ? 'EXPIRED'
+                  : 'WAITING_FOR_DRIVER';
 
     const latest = payload.latestLocation;
     set({
@@ -780,29 +789,51 @@ export const useRideStore = create<RideState>((set, get) => ({
       finalFareBreakdown: payload.fareBreakdown || get().finalFareBreakdown,
       activeTracking: latest
         ? {
-            id: payload.rideId,
-            status: mappedStatus === 'TRIP_COMPLETED' ? 'COMPLETED' : 'ACTIVE',
-            trackingQuality: payload.trackingQuality || 'GOOD',
-            officialDistanceMeters: payload.distanceMeters ?? 0,
-            lastLatitude: latest.latitude,
-            lastLongitude: latest.longitude,
-            lastValidLocationAt: latest.updatedAt,
-            interruptionCount: 0,
-          }
+          id: payload.rideId,
+          status: mappedStatus === 'TRIP_COMPLETED' ? 'COMPLETED' : 'ACTIVE',
+          trackingQuality: payload.trackingQuality || 'GOOD',
+          officialDistanceMeters: payload.distanceMeters ?? 0,
+          lastLatitude: latest.latitude,
+          lastLongitude: latest.longitude,
+          lastValidLocationAt: latest.updatedAt,
+          interruptionCount: 0,
+        }
         : get().activeTracking,
       currentRide: current
         ? {
-            ...current,
-            status: mappedStatus,
-            startedAt: payload.startedAt || current.startedAt,
-            completedAt: payload.completedAt || current.completedAt,
-            distanceKm: (payload.distanceMeters ?? get().journeyDistanceMeters) / 1000,
-            estimatedDurationMins: Math.max(1, Math.round((payload.durationSeconds ?? get().journeyDurationSeconds) / 60)),
-            finalPrice: payload.fareBreakdown?.totalFare ?? current.finalPrice,
-            fareBreakdown: payload.fareBreakdown || current.fareBreakdown,
-          }
+          ...current,
+          status: mappedStatus,
+          startedAt: payload.startedAt || current.startedAt,
+          completedAt: payload.completedAt || current.completedAt,
+          distanceKm: (payload.distanceMeters ?? get().journeyDistanceMeters) / 1000,
+          estimatedDurationMins: Math.max(1, Math.round((payload.durationSeconds ?? get().journeyDurationSeconds) / 60)),
+          finalPrice: payload.fareBreakdown?.totalFare ?? current.finalPrice,
+          fareBreakdown: payload.fareBreakdown || current.fareBreakdown,
+        }
         : current,
     });
+  },
+
+  async fetchTripRoute(rideId: string, force = false): Promise<void> {
+    const now = Date.now();
+    if (!force && now - get().lastRouteFetchAtMs < 45_000) {
+      return;
+    }
+    set({ lastRouteFetchAtMs: now });
+    try {
+      const res = await RideService.getTripRoute(rideId);
+      if (res.success && res.data && Array.isArray(res.data.coordinates)) {
+        set({
+          plannedRoute: {
+            coordinates: res.data.coordinates,
+            plannedDistanceMeters: res.data.plannedDistanceMeters || 0,
+            estimatedDurationSeconds: res.data.estimatedDurationSeconds || 0,
+          },
+        });
+      }
+    } catch {
+      // Non-fatal: live GPS tracking continues independently of route calculation
+    }
   },
 
   async syncRideState(rideId?: string): Promise<void> {

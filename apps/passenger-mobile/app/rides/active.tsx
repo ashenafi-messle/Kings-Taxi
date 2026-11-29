@@ -60,6 +60,8 @@ export default function ActiveRideScreen() {
   const {
     currentRide,
     activeTracking,
+    tripTrail,
+    plannedRoute,
     destinationRevision,
     availableVehicles,
     selectedCategory,
@@ -67,14 +69,11 @@ export default function ActiveRideScreen() {
     journeyDurationSeconds,
     finalFareBreakdown,
     syncRideState,
+    fetchTripRoute,
     requestDestinationChange,
     selectVehicleForApprovedRide,
     cancelRide,
     resetRide,
-    simulateDriverApproval,
-    simulateDriverArrival,
-    simulateTripStart,
-    simulateTripCompletion,
   } = useRideStore();
 
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -116,6 +115,7 @@ export default function ActiveRideScreen() {
     const disconnectSocket = passengerRideSocket.connect({
       onConnect: () => {
         syncRideState(currentRide.id);
+        passengerRideSocket.requestTripSync(currentRide.id);
       },
       onRequestAccepted: (payload) => {
         useRideStore.getState().applyRealtimeRideEvent(payload, 'DRIVER_APPROVED');
@@ -128,6 +128,24 @@ export default function ActiveRideScreen() {
       },
       onRequestExpired: (payload) => {
         useRideStore.getState().applyRealtimeRideEvent(payload, 'EXPIRED');
+      },
+      onTripStarted: (payload) => {
+        useRideStore.getState().applyTripStarted(payload);
+        if (payload?.rideId) {
+          void useRideStore.getState().fetchTripRoute(payload.rideId, true);
+        }
+      },
+      onTripLocationUpdate: (payload) => {
+        useRideStore.getState().applyTripLocationUpdate(payload);
+      },
+      onTripFareUpdated: (payload) => {
+        useRideStore.getState().applyTripFareUpdated(payload);
+      },
+      onTripCompleted: (payload) => {
+        useRideStore.getState().applyTripCompleted(payload);
+      },
+      onTripTrackingSync: (payload) => {
+        useRideStore.getState().applyTripTrackingSync(payload);
       },
     });
 
@@ -391,16 +409,6 @@ export default function ActiveRideScreen() {
               </View>
             </View>
 
-            {/* Test Simulation Helper for Fast Verification */}
-            <TouchableOpacity
-              style={styles.simulationBtn}
-              onPress={simulateDriverApproval}
-              activeOpacity={0.8}
-            >
-              <Sparkles size={14} color="#C9A227" />
-              <Text style={styles.simulationBtnText}>Demo: Simulate Driver Approval</Text>
-            </TouchableOpacity>
-
             <SecondaryButton
               title="Cancel Request"
               onPress={() => setShowCancelModal(true)}
@@ -503,11 +511,13 @@ export default function ActiveRideScreen() {
                 driverCoords={
                   activeTracking?.lastLatitude && activeTracking?.lastLongitude
                     ? { latitude: activeTracking.lastLatitude, longitude: activeTracking.lastLongitude }
-                    : driver?.currentLocation || { latitude: 12.608, longitude: 37.469 }
+                    : driver?.currentLocation
                 }
+                trail={tripTrail}
+                plannedRoute={plannedRoute?.coordinates}
                 isOffline={!networkState.isInternetReachable}
                 cachedRegionName="Gondar City"
-                height={220}
+                height={240}
                 style={styles.map}
               />
 
@@ -607,75 +617,20 @@ export default function ActiveRideScreen() {
                 )}
 
                 {/* Simulation buttons for fast demonstration */}
-                {status !== 'TRIP_STARTED' && (
-                  <TouchableOpacity
-                    style={styles.simulationBtn}
-                    onPress={simulateTripStart}
-                    activeOpacity={0.8}
-                  >
-                    <Sparkles size={14} color="#C9A227" />
-                    <Text style={styles.simulationBtnText}>Demo: Board Vehicle & Start Journey</Text>
-                  </TouchableOpacity>
-                )}
-
                 {status === 'TRIP_STARTED' && (
-                  <>
-                    <TouchableOpacity
-                      style={[styles.simulationBtn, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}
-                      onPress={simulateTripCompletion}
-                      activeOpacity={0.8}
-                    >
-                      <Sparkles size={14} color="#15803D" />
-                      <Text style={[styles.simulationBtnText, { color: '#15803D' }]}>
-                        Demo: Driver Ends Journey (Arrived at Destination)
+                  <View style={styles.networkSimContainer}>
+                    <Text style={styles.networkSimTitle}>
+                      Live GPS tracking is active and synchronized with your driver.
+                    </Text>
+                    {plannedRoute ? (
+                      <Text style={[styles.networkSimTitle, { marginTop: 4, color: '#2563EB' }]}>
+                        Planned Road Route: {(plannedRoute.plannedDistanceMeters / 1000).toFixed(2)} km
+                        {plannedRoute.estimatedDurationSeconds > 0
+                          ? ` (~${Math.max(1, Math.round(plannedRoute.estimatedDurationSeconds / 60))} min est.)`
+                          : ''}
                       </Text>
-                    </TouchableOpacity>
-
-                    {/* Network Switching Simulation Controls (Acceptance Test Helpers) */}
-                    <View style={styles.networkSimContainer}>
-                      <Text style={styles.networkSimTitle}>Network Switching Controls (Test Suite):</Text>
-                      <View style={styles.networkSimRow}>
-                        <TouchableOpacity
-                          style={[
-                            styles.networkSimChip,
-                            networkState.networkType === 'wifi' && networkState.isInternetReachable && styles.networkSimChipActive,
-                          ]}
-                          onPress={() => networkService.simulateNetworkState('wifi', true)}
-                        >
-                          <Wifi size={12} color={networkState.networkType === 'wifi' ? '#FFFFFF' : theme.colors.text} />
-                          <Text style={[styles.networkSimChipText, networkState.networkType === 'wifi' && styles.networkSimChipTextActive]}>
-                            Wi-Fi
-                          </Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={[
-                            styles.networkSimChip,
-                            networkState.networkType === 'cellular_4g' && networkState.isInternetReachable && styles.networkSimChipActive,
-                          ]}
-                          onPress={() => networkService.simulateNetworkState('cellular_4g', true)}
-                        >
-                          <Radio size={12} color={networkState.networkType === 'cellular_4g' ? '#FFFFFF' : theme.colors.text} />
-                          <Text style={[styles.networkSimChipText, networkState.networkType === 'cellular_4g' && styles.networkSimChipTextActive]}>
-                            4G Mobile
-                          </Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={[
-                            styles.networkSimChip,
-                            !networkState.isInternetReachable && styles.networkSimChipActiveOffline,
-                          ]}
-                          onPress={() => networkService.simulateNetworkState('none', false)}
-                        >
-                          <WifiOff size={12} color={!networkState.isInternetReachable ? '#FFFFFF' : theme.colors.danger} />
-                          <Text style={[styles.networkSimChipText, !networkState.isInternetReachable && styles.networkSimChipTextActive]}>
-                            Offline Outage
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  </>
+                    ) : null}
+                  </View>
                 )}
               </View>
             </>

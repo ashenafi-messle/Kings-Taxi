@@ -14,6 +14,8 @@ import {
 import { fareService } from '../fares/fare.service';
 import { logger } from '../../core/logging/logger';
 import { emitAvailabilityChanged, emitToDriver, emitToPassenger } from '../realtime/rideSocket';
+import { isValidRouteCoordinate, orsRoutingService } from '../routing/orsRouting.service';
+import { AppError } from '../../core/errors/appError';
 
 function isValidCoordinate(lat: unknown, lon: unknown): lat is number {
   return (
@@ -1065,6 +1067,104 @@ export class TripService {
           }
         : null,
       vehicle: booking.vehicle || null,
+    };
+  }
+
+  /**
+   * Calculates road route for an authorized trip participant using OpenRouteService.
+   * Keeps planned road route distance/duration strictly separate from actual GPS distance/fare.
+   */
+  async getTripRoute(
+    rideId: string,
+    userId: string,
+    role?: string,
+    overrides?: {
+      startLatitude?: number;
+      startLongitude?: number;
+      endLatitude?: number;
+      endLongitude?: number;
+    }
+  ) {
+    const booking = await prisma.booking.findUnique({
+      where: { id: rideId },
+      include: {
+        trackingSession: true,
+        trip: true,
+      },
+    });
+
+    if (!booking) {
+      throw new AppError('Ride does not exist.', 404, 'RIDE_NOT_FOUND');
+    }
+
+    const isAdmin = role === 'ADMIN' || role === 'SUPER_ADMIN';
+    if (!isAdmin && booking.passengerId !== userId && booking.driverId !== userId) {
+      throw new AppError('You do not have permission to access routing for this ride.', 403, 'FORBIDDEN');
+    }
+
+    const startLat =
+      booking.trackingSession?.lastLatitude ??
+      (isValidRouteCoordinate(overrides?.startLatitude, overrides?.startLongitude)
+        ? overrides!.startLatitude
+        : undefined) ??
+      booking.trip?.startLatitude ??
+      booking.pickupLatitude;
+
+    const startLon =
+      booking.trackingSession?.lastLongitude ??
+      (isValidRouteCoordinate(overrides?.startLatitude, overrides?.startLongitude)
+        ? overrides!.startLongitude
+        : undefined) ??
+      booking.trip?.startLongitude ??
+      booking.pickupLongitude;
+
+    const endLat =
+      (isValidRouteCoordinate(overrides?.endLatitude, overrides?.endLongitude)
+        ? overrides!.endLatitude
+        : undefined) ??
+      booking.trip?.endLatitude ??
+      booking.destinationLatitude;
+
+    const endLon =
+      (isValidRouteCoordinate(overrides?.endLatitude, overrides?.endLongitude)
+        ? overrides!.endLongitude
+        : undefined) ??
+      booking.trip?.endLongitude ??
+      booking.destinationLongitude;
+
+    if (!isValidRouteCoordinate(startLat, startLon) || !isValidRouteCoordinate(endLat, endLon)) {
+      throw new AppError(
+        'Valid origin and destination coordinates are not available for this trip yet.',
+        400,
+        'INVALID_COORDINATES'
+      );
+    }
+
+    const route = await orsRoutingService.getDrivingRoute({
+      startLatitude: startLat,
+      startLongitude: startLon,
+      endLatitude: endLat,
+      endLongitude: endLon,
+    });
+
+    const endTime = booking.completedAt?.getTime() || booking.trackingSession?.endedAt?.getTime() || Date.now();
+    const startTime = booking.startedAt?.getTime() || booking.trackingSession?.startedAt?.getTime() || endTime;
+    const actualDurationSeconds =
+      booking.trip?.actualDurationSeconds ??
+      (booking.startedAt || booking.trackingSession?.startedAt
+        ? Math.max(0, Math.round((endTime - startTime) / 1000))
+        : 0);
+
+    return {
+      rideId: booking.id,
+      provider: route.provider,
+      coordinates: route.coordinates,
+      plannedDistanceMeters: route.plannedDistanceMeters,
+      estimatedDurationSeconds: route.estimatedDurationSeconds,
+      actualDistanceMeters:
+        booking.trackingSession?.officialDistanceMeters ?? booking.trip?.actualDistanceMeters ?? 0,
+      actualDurationSeconds,
+      cached: route.cached,
     };
   }
 

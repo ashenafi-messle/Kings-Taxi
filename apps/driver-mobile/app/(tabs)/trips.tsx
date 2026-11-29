@@ -60,6 +60,7 @@ export default function ActiveTripScreen() {
   const isSocketConnected = useDriverStore((s) => s.isSocketConnected);
   const submitGpsSample = useDriverStore((s) => s.submitGpsSample);
   const syncActiveTrip = useDriverStore((s) => s.syncActiveTrip);
+  const fetchActiveTripRoute = useDriverStore((s) => s.fetchActiveTripRoute);
   const endActiveTrip = useDriverStore((s) => s.endActiveTrip);
   const clearCompletedTripSummary = useDriverStore((s) => s.clearCompletedTripSummary);
   const setSelectedRideTab = useDriverStore((s) => s.setSelectedRideTab);
@@ -71,6 +72,7 @@ export default function ActiveTripScreen() {
 
   const gps = useForegroundGps(Boolean(activeTrip));
   const lastSentRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
+  const lastRouteFetchRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
 
   const activeRide = activeTrip
     ? rides.find((r) => r.id === activeTrip.rideId)
@@ -119,7 +121,23 @@ export default function ActiveTripScreen() {
       heading: heading ?? null,
       deviceTimestamp: new Date(now).toISOString(),
     });
-  }, [activeTrip?.rideId, gps.status, gps.coords, submitGpsSample]);
+
+    // Controlled route refresh: only when destination exists and moved >= 150m & >= 45s elapsed
+    if (activeRide?.destinationCoords) {
+      const prevRoute = lastRouteFetchRef.current;
+      const routeDist = prevRoute ? haversineMeters(prevRoute.lat, prevRoute.lon, latitude, longitude) : Infinity;
+      const routeDt = prevRoute ? now - prevRoute.ts : Infinity;
+      if (routeDist >= 150 && routeDt >= 45_000) {
+        lastRouteFetchRef.current = { lat: latitude, lon: longitude, ts: now };
+        void fetchActiveTripRoute(activeTrip.rideId, {
+          startLatitude: latitude,
+          startLongitude: longitude,
+          endLatitude: activeRide.destinationCoords.latitude,
+          endLongitude: activeRide.destinationCoords.longitude,
+        });
+      }
+    }
+  }, [activeTrip?.rideId, gps.status, gps.coords, submitGpsSample, fetchActiveTripRoute, activeRide?.destinationCoords]);
 
   const handleConfirmEndTrip = async () => {
     if (isEnding) return;
@@ -274,7 +292,20 @@ export default function ActiveTripScreen() {
           pickupCoords={activeRide?.pickupCoords}
           destinationCoords={activeRide?.destinationCoords}
           trail={activeTrip.trail}
+          plannedRoute={activeTrip.plannedRoute?.coordinates}
         />
+
+        {activeTrip.plannedRoute ? (
+          <View style={styles.gpsStatusBar}>
+            <Navigation size={14} color="#2563EB" />
+            <Text style={styles.gpsStatusText}>
+              Planned Road Route: {(activeTrip.plannedRoute.plannedDistanceMeters / 1000).toFixed(2)} km
+              {activeTrip.plannedRoute.estimatedDurationSeconds > 0
+                ? ` (~${Math.max(1, Math.round(activeTrip.plannedRoute.estimatedDurationSeconds / 60))} min est.)`
+                : ''}
+            </Text>
+          </View>
+        ) : null}
 
         {/* Real Telemetry Row */}
         <View style={styles.telemetryRow}>

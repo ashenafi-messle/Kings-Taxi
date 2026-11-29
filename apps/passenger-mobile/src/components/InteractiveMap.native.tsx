@@ -13,6 +13,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   destinationCoords,
   driverCoords,
   trail,
+  plannedRoute,
   height = 240,
   style,
   isOffline = false,
@@ -84,6 +85,15 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             title="Kings Taxi Driver"
             description={isOffline ? 'Last known GPS position' : 'Live GPS position'}
             pinColor="#111111"
+          />
+        )}
+
+        {plannedRoute && plannedRoute.length >= 2 && (
+          <Polyline
+            coordinates={plannedRoute}
+            strokeColor="#2563EB"
+            strokeWidth={3}
+            lineDashPattern={[6, 4]}
           />
         )}
 
