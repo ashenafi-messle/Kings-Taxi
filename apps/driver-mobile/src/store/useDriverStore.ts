@@ -551,17 +551,30 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
     const rideId = state.activeTrip.rideId;
     const ride = state.rides.find((r) => r.id === rideId);
 
-    try {
-      const res = await driverRideService.completeTrip(rideId, finalCoords);
+    const finalizeLocalState = (res: {
+      distanceMeters: number;
+      durationSeconds: number;
+      completedAt: string;
+      fareBreakdown: any;
+    }) => {
       queuedGpsSamples = [];
+      const fb = res.fareBreakdown || {
+        baseFare: 0,
+        distanceFare: 0,
+        timeFare: 0,
+        totalFare: 0,
+        distanceKm: Number(((res.distanceMeters || 0) / 1000).toFixed(2)),
+        durationMinutes: Math.max(1, Math.round((res.durationSeconds || 0) / 60)),
+        currency: 'ETB',
+      };
       const summary: CompletedTripSummary = {
         rideId,
         referenceCode: ride?.referenceCode,
         passengerName: ride?.passengerName,
-        distanceMeters: res.distanceMeters,
-        durationSeconds: res.durationSeconds,
-        completedAt: res.completedAt,
-        fareBreakdown: res.fareBreakdown,
+        distanceMeters: res.distanceMeters ?? 0,
+        durationSeconds: res.durationSeconds ?? 0,
+        completedAt: res.completedAt || new Date().toISOString(),
+        fareBreakdown: fb,
       };
 
       set((s) => ({
@@ -572,21 +585,42 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
         rides: s.rides.map((r) =>
           r.id === rideId
             ? {
-              ...r,
-              status: 'COMPLETED',
-              actualDistanceKm: res.fareBreakdown.distanceKm,
-              actualDurationMin: res.fareBreakdown.durationMinutes,
-              finalFareETB: res.fareBreakdown.totalFare,
-              completedAt: res.completedAt,
-            }
+                ...r,
+                status: 'COMPLETED',
+                actualDistanceKm: fb.distanceKm,
+                actualDurationMin: fb.durationMinutes,
+                finalFareETB: fb.totalFare,
+                completedAt: summary.completedAt,
+              }
             : r
         ),
       }));
 
       void get().syncDriverState();
+    };
+
+    try {
+      const res = await driverRideService.completeTrip(rideId, finalCoords);
+      finalizeLocalState(res);
       return { ok: true, rideId };
     } catch (err: any) {
-      return { ok: false, error: err?.message || 'Unable to complete trip.' };
+      // Recovery: if the backend already committed completion before a network timeout,
+      // reconcile from authoritative tracking state instead of trapping the driver.
+      try {
+        const tracking = await driverRideService.getTripTracking(rideId);
+        if (tracking?.status === 'TRIP_COMPLETED') {
+          finalizeLocalState({
+            distanceMeters: tracking.distanceMeters ?? 0,
+            durationSeconds: tracking.durationSeconds ?? 0,
+            completedAt: tracking.completedAt || new Date().toISOString(),
+            fareBreakdown: tracking.fareBreakdown,
+          });
+          return { ok: true, rideId };
+        }
+      } catch {
+        // Backend unreachable or still active; preserve activeTrip so driver can retry
+      }
+      return { ok: false, error: err?.message || 'Unable to finalize trip. Please retry.' };
     }
   },
 

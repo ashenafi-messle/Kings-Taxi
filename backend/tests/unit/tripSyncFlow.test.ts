@@ -272,4 +272,57 @@ describe('Driver/Passenger Live Trip Tracking Synchronization', () => {
     expect(dto.driver?.fullName).toBe('Abebe');
     expect(dto.startedAt).toBeTruthy();
   });
+
+  it('returns consistent fareBreakdown contract on idempotent repeat completeJourney', async () => {
+    const startedAt = new Date(Date.now() - 180_000);
+    const completedAt = new Date();
+    mockPrisma.booking.findUnique.mockResolvedValueOnce({
+      id: mockTripState.rideId,
+      bookingReference: 'KT-SYNC-1',
+      passengerId: 'pass-1',
+      driverId: 'drv-1',
+      bookingStatus: BookingStatus.TRIP_COMPLETED,
+      startedAt,
+      completedAt,
+      finalFare: 185,
+      trackingSession: {
+        officialDistanceMeters: 1500,
+        startedAt,
+        endedAt: completedAt,
+        lastLatitude: 12.615,
+        lastLongitude: 37.469,
+      },
+      fareSnapshot: {
+        baseFare: 100,
+        perKilometreRate: 30,
+        perMinuteRate: 5,
+        minimumFare: 100,
+        currency: 'ETB',
+        actualDistanceMeters: 1500,
+        durationSeconds: 180,
+      },
+      trip: {
+        id: 'trip-1',
+        actualDistanceMeters: 1500,
+        actualDurationSeconds: 180,
+        endLatitude: 12.615,
+        endLongitude: 37.469,
+      },
+      vehicle: { vehicleType: VehicleType.STANDARD_SEDAN },
+      payment: null,
+    });
+    mockPrisma.driver.findFirst.mockResolvedValueOnce({
+      id: 'drv-1',
+      subcities: [{ subcityId: 'sub-1' }],
+    });
+
+    const result: any = await tripService.completeJourney(mockTripState.rideId, 'drv-1');
+    expect(result.idempotent).toBe(true);
+    expect(result.distanceMeters).toBe(1500);
+    expect(result.durationSeconds).toBe(180);
+    expect(result.completedAt).toBe(completedAt.toISOString());
+    expect(result.fareBreakdown).toBeDefined();
+    expect(result.fareBreakdown.totalFare).toBe(185);
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
 });

@@ -21,7 +21,7 @@ export class ApiClientError extends Error {
   }
 }
 
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 30000;
 
 let inFlightRefresh: Promise<boolean> | null = null;
 let onSessionExpiredCallback: (() => void) | null = null;

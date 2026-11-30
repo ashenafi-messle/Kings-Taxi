@@ -241,20 +241,13 @@ describe('Phase 2: Real GPS Tracking, Trip Start/End & Live Synchronization', ()
 
   describe('completeJourney & tracking isolation', () => {
     it('prevents duplicate completion and returns existing receipt when already TRIP_COMPLETED', async () => {
-      mockPrisma.booking.findUnique
-        .mockResolvedValueOnce({
-          id: RIDE_ID,
-          driverId: DRIVER_ID,
-          passengerId: PASSENGER_ID,
-          bookingStatus: BookingStatus.TRIP_COMPLETED,
-        })
-        .mockResolvedValueOnce({
-          id: RIDE_ID,
-          driverId: DRIVER_ID,
-          passengerId: PASSENGER_ID,
-          bookingStatus: BookingStatus.TRIP_COMPLETED,
-          finalFare: 175,
-        });
+      mockPrisma.booking.findUnique.mockResolvedValueOnce({
+        id: RIDE_ID,
+        driverId: DRIVER_ID,
+        passengerId: PASSENGER_ID,
+        bookingStatus: BookingStatus.TRIP_COMPLETED,
+        finalFare: 175,
+      });
       mockPrisma.driver.findFirst.mockResolvedValue({ id: DRIVER_ID, subcities: [] });
 
       const res = await tripService.completeJourney(RIDE_ID, DRIVER_ID);

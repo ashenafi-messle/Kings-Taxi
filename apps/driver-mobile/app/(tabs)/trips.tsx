@@ -356,6 +356,9 @@ export default function ActiveTripScreen() {
           <View style={styles.errorBox}>
             <ShieldAlert size={16} color={Colors.error} />
             <Text style={styles.errorText}>{tripError}</Text>
+            <Pressable onPress={handleConfirmEndTrip} disabled={isEnding}>
+              <Text style={{ fontSize: 12, fontWeight: '800', color: Colors.error }}>Retry</Text>
+            </Pressable>
           </View>
         ) : null}
 

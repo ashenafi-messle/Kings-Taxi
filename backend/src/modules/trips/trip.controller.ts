@@ -202,8 +202,18 @@ export class TripController {
       const result = await tripService.completeJourney(rideId, driverId, finalLocation);
       ApiResponse.success(res, result, 'Journey completed successfully. Final fare calculated.');
     } catch (err: any) {
-      logger.error({ err }, 'Failed to complete journey');
-      const msg = err.message || '';
+      logger.error(
+        {
+          endpoint: 'POST /api/v1/trips/:rideId/complete',
+          requestId: (req.headers['x-request-id'] as string) || (res.locals?.requestId as string) || 'unknown',
+          rideId: req.params?.rideId,
+          driverId: req.user?.sub,
+          prismaCode: err?.code || null,
+          err: err?.message,
+        },
+        'Failed to complete journey'
+      );
+      const msg = err?.message || '';
       if (msg.startsWith('RIDE_NOT_FOUND')) {
         ApiResponse.notFound(res, msg.split(': ')[1] || msg);
         return;
@@ -212,8 +222,17 @@ export class TripController {
         ApiResponse.forbidden(res, msg.split(': ')[1] || msg);
         return;
       }
-      if (msg.startsWith('CANNOT_COMPLETE')) {
+      if (
+        msg.startsWith('CANNOT_COMPLETE') ||
+        msg.startsWith('MISSING_DATA') ||
+        msg.startsWith('INVALID_COORDINATES') ||
+        msg.startsWith('INVALID_MONETARY_AMOUNT')
+      ) {
         ApiResponse.badRequest(res, msg.split(': ')[1] || msg);
+        return;
+      }
+      if (err instanceof AppError) {
+        ApiResponse.error(res, err.code || 'COMPLETE_JOURNEY_ERROR', err.message, err.statusCode);
         return;
       }
       ApiResponse.serverError(res, 'Unable to complete journey');

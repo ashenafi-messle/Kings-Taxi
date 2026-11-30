@@ -782,6 +782,11 @@ export class TripService {
           trackingSession: true,
           fareSnapshot: true,
           trip: true,
+          vehicle: {
+            select: {
+              vehicleType: true,
+            },
+          },
           payment: {
             select: {
               id: true,
@@ -806,8 +811,53 @@ export class TripService {
     }
 
     if (booking.bookingStatus === BookingStatus.TRIP_COMPLETED) {
-      // Idempotency: return already completed ride details
-      return this.getCompletedRideReceipt(rideId, driverId, 'DRIVER');
+      // Idempotent retry: return the exact same completion contract without duplicating records
+      const session = booking.trackingSession;
+      const snapshot = booking.fareSnapshot;
+      const distanceMeters = Math.max(
+        0,
+        session?.officialDistanceMeters ?? booking.trip?.actualDistanceMeters ?? snapshot?.actualDistanceMeters ?? 0
+      );
+      const startedAtSource =
+        booking.startedAt || session?.startedAt || booking.trip?.startedAt || booking.createdAt || new Date();
+      const startedAtMs = new Date(startedAtSource).getTime();
+      const completedAtSource =
+        booking.completedAt || session?.endedAt || booking.trip?.completedAt || new Date();
+      const completedAtDate = new Date(completedAtSource);
+      const durationSeconds = Math.max(
+        1,
+        booking.trip?.actualDurationSeconds ??
+          snapshot?.durationSeconds ??
+          Math.round((completedAtDate.getTime() - startedAtMs) / 1000)
+      );
+      const rates = snapshot
+        ? {
+            baseFare: Number(snapshot.baseFare),
+            perKilometreRate: Number(snapshot.perKilometreRate),
+            perMinuteRate: Number(snapshot.perMinuteRate),
+            minimumFare: Number(snapshot.minimumFare),
+            currency: snapshot.currency,
+          }
+        : await fareService.getActiveFareConfig(booking.vehicle?.vehicleType || VehicleType.STANDARD_SEDAN);
+
+      const fareBreakdown = fareService.computeFare(rates, distanceMeters, durationSeconds);
+      if (booking.finalFare !== null && booking.finalFare !== undefined) {
+        fareBreakdown.totalFare = Number(booking.finalFare);
+      }
+
+      const endLat = booking.trip?.endLatitude ?? session?.lastLatitude ?? null;
+      const endLon = booking.trip?.endLongitude ?? session?.lastLongitude ?? null;
+
+      return {
+        ...booking,
+        booking,
+        fareBreakdown,
+        distanceMeters,
+        durationSeconds,
+        completedAt: completedAtDate.toISOString(),
+        endLocation: endLat !== null && endLon !== null ? { latitude: endLat, longitude: endLon } : null,
+        idempotent: true,
+      };
     }
 
     if (booking.bookingStatus !== BookingStatus.TRIP_STARTED) {
@@ -817,48 +867,79 @@ export class TripService {
     const session = booking.trackingSession;
     const snapshot = booking.fareSnapshot;
 
-    if (!session || !snapshot) {
-      throw new Error('MISSING_DATA: Active tracking session or pricing snapshot not found');
-    }
-
     const completedAt = new Date();
-    const durationSeconds = Math.max(1, Math.round((completedAt.getTime() - session.startedAt.getTime()) / 1000));
-    const finalDistanceMeters = Math.max(0, session.officialDistanceMeters);
+    const startedAt = session?.startedAt || booking.startedAt || booking.trip?.startedAt || booking.updatedAt || completedAt;
+    const durationSeconds = Math.max(1, Math.round((completedAt.getTime() - startedAt.getTime()) / 1000));
+    const finalDistanceMeters = Math.max(
+      0,
+      session?.officialDistanceMeters ?? booking.trip?.actualDistanceMeters ?? 0
+    );
 
-    const snapshotRates = {
-      baseFare: Number(snapshot.baseFare),
-      perKilometreRate: Number(snapshot.perKilometreRate),
-      perMinuteRate: Number(snapshot.perMinuteRate),
-      minimumFare: Number(snapshot.minimumFare),
-      currency: snapshot.currency,
-    };
+    const snapshotRates = snapshot
+      ? {
+          baseFare: Number(snapshot.baseFare),
+          perKilometreRate: Number(snapshot.perKilometreRate),
+          perMinuteRate: Number(snapshot.perMinuteRate),
+          minimumFare: Number(snapshot.minimumFare),
+          currency: snapshot.currency,
+        }
+      : await fareService.getActiveFareConfig(booking.vehicle?.vehicleType || VehicleType.STANDARD_SEDAN);
 
     const fareBreakdown = fareService.computeFare(snapshotRates, finalDistanceMeters, durationSeconds);
 
     const endLat =
       finalLocation && isValidCoordinate(finalLocation.latitude, finalLocation.longitude)
         ? finalLocation.latitude
-        : session.lastLatitude ?? null;
+        : session?.lastLatitude ?? booking.trip?.startLatitude ?? booking.pickupLatitude ?? null;
     const endLon =
       finalLocation && isValidCoordinate(finalLocation.latitude, finalLocation.longitude)
         ? finalLocation.longitude
-        : session.lastLongitude ?? null;
+        : session?.lastLongitude ?? booking.trip?.startLongitude ?? booking.pickupLongitude ?? null;
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Finalize Tracking Session
-      await tx.tripTrackingSession.update({
-        where: { id: session.id },
-        data: {
+      // 1. Finalize Tracking Session (self-healing upsert if session was missing)
+      await tx.tripTrackingSession.upsert({
+        where: { bookingId: booking.id },
+        update: {
           status: TrackingSessionStatus.COMPLETED,
           endedAt: completedAt,
           officialDistanceMeters: finalDistanceMeters,
+          ...(endLat !== null && endLon !== null ? { lastLatitude: endLat, lastLongitude: endLon } : {}),
+        },
+        create: {
+          bookingId: booking.id,
+          driverId,
+          status: TrackingSessionStatus.COMPLETED,
+          trackingQuality: 'GOOD',
+          startedAt,
+          endedAt: completedAt,
+          officialDistanceMeters: finalDistanceMeters,
+          lastLatitude: endLat,
+          lastLongitude: endLon,
         },
       });
 
-      // 2. Finalize TripFareSnapshot
-      await tx.tripFareSnapshot.update({
-        where: { id: snapshot.id },
-        data: {
+      // 2. Finalize TripFareSnapshot (self-healing upsert if snapshot was missing)
+      await tx.tripFareSnapshot.upsert({
+        where: { bookingId: booking.id },
+        update: {
+          actualDistanceMeters: finalDistanceMeters,
+          billableDistanceMeters: finalDistanceMeters,
+          durationSeconds,
+          distanceFare: fareBreakdown.distanceFare,
+          timeFare: fareBreakdown.timeFare,
+          finalFare: fareBreakdown.totalFare,
+          finalizedAt: completedAt,
+        },
+        create: {
+          bookingId: booking.id,
+          pricingVersion: 'v1-gondar',
+          baseFare: snapshotRates.baseFare,
+          perKilometreRate: snapshotRates.perKilometreRate,
+          perMinuteRate: snapshotRates.perMinuteRate,
+          minimumFare: snapshotRates.minimumFare,
+          currency: snapshotRates.currency,
+          calculationMethod: 'STANDARD_GPS_HAVERSINE',
           actualDistanceMeters: finalDistanceMeters,
           billableDistanceMeters: finalDistanceMeters,
           durationSeconds,
@@ -895,7 +976,7 @@ export class TripService {
           driverId,
           vehicleId: booking.vehicleId || null,
           tripStatus: TripStatus.COMPLETED,
-          startedAt: session.startedAt,
+          startedAt: startedAt,
           completedAt,
           startLatitude: booking.trip?.startLatitude ?? null,
           startLongitude: booking.trip?.startLongitude ?? null,
@@ -964,7 +1045,7 @@ export class TripService {
       bookingReference: booking.bookingReference,
       status: BookingStatus.TRIP_COMPLETED,
       tripStatus: TripStatus.COMPLETED,
-      startedAt: session.startedAt.toISOString(),
+      startedAt: startedAt.toISOString(),
       completedAt: result.completedAt,
       distanceMeters: result.distanceMeters,
       durationSeconds: result.durationSeconds,
