@@ -5,16 +5,19 @@
     "owner": "ardab-tech-solutions-22",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "scheme": "kingstaxidriver",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
+      "image": "./assets/icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#F5F6F7"
+      "backgroundColor": "#111214"
     },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "et.kingstaxi.driver",
+      "icon": "./assets/icon.png",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Kings Taxi Driver uses your foreground location to display your position on the active trip map."
       }
@@ -23,7 +26,8 @@
       "package": "et.kingstaxi.driver",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#F5F6F7"
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#111214"
       },
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
@@ -32,7 +36,8 @@
       ]
     },
     "web": {
-      "bundler": "metro"
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png"
     },
     "plugins": [
       "expo-router",

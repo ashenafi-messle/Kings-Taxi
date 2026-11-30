@@ -12,6 +12,7 @@ import {
   VehicleType,
 } from '@prisma/client';
 import { fareService } from '../fares/fare.service';
+import { driverEarningsService } from '../earnings/driverEarnings.service';
 import { logger } from '../../core/logging/logger';
 import { emitAvailabilityChanged, emitToDriver, emitToPassenger, emitToRide } from '../realtime/rideSocket';
 import { isValidRouteCoordinate, orsRoutingService } from '../routing/orsRouting.service';
@@ -781,6 +782,13 @@ export class TripService {
           trackingSession: true,
           fareSnapshot: true,
           trip: true,
+          payment: {
+            select: {
+              id: true,
+              paymentMethod: true,
+              paymentStatus: true,
+            },
+          },
         },
       }),
       prisma.driver.findFirst({
@@ -871,7 +879,7 @@ export class TripService {
         },
       });
 
-      await tx.trip.upsert({
+      const completedTrip = await tx.trip.upsert({
         where: { bookingId: booking.id },
         update: {
           tripStatus: TripStatus.COMPLETED,
@@ -897,6 +905,19 @@ export class TripService {
           actualDurationSeconds: durationSeconds,
           fareAmount: fareBreakdown.totalFare,
         },
+      });
+
+      // 3b. Record idempotent driver earning ledger entry
+      const ledgerEntry = await driverEarningsService.recordTripCompletionEarning({
+        tx,
+        driverId,
+        bookingId: booking.id,
+        tripId: completedTrip.id,
+        tripReference: booking.bookingReference,
+        currency: snapshotRates.currency,
+        fareAmountETB: fareBreakdown.totalFare,
+        completedAt,
+        payment: booking.payment || null,
       });
 
       // 4. Return Driver to AVAILABLE
@@ -933,6 +954,8 @@ export class TripService {
         durationSeconds,
         completedAt: completedAt.toISOString(),
         endLocation: endLat !== null && endLon !== null ? { latitude: endLat, longitude: endLon } : null,
+        earningLedgerId: ledgerEntry?.id || null,
+        earningStatus: ledgerEntry?.status || null,
       };
     });
 
@@ -952,6 +975,12 @@ export class TripService {
     emitToPassenger(booking.passengerId, 'trip:completed', completedPayload);
     emitToDriver(driverId, 'trip:completed', completedPayload);
     emitToRide(booking.id, 'trip:completed', completedPayload);
+    emitToDriver(driverId, 'driver:earnings:updated', {
+      rideId: booking.id,
+      ledgerId: result.earningLedgerId,
+      status: result.earningStatus,
+      updatedAt: result.completedAt,
+    });
     emitToPassenger(booking.passengerId, 'trip:fare:updated', {
       rideId: booking.id,
       distanceMeters: result.distanceMeters,

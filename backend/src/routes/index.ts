@@ -5,6 +5,7 @@ import { passengerRouter, adminPassengerRouter } from '../modules/passengers';
 import { passengerBookingHistoryController } from '../modules/passengers/passengerBookingHistory.controller';
 import { authenticateToken } from '../core/middleware/auth.middleware';
 import { driverRouter, adminDriverRouter } from '../modules/drivers';
+import { driverEarningsRouter } from '../modules/earnings';
 import { adminDocumentRouter } from '../modules/documents';
 import { vehicleRouter, adminVehicleRouter } from '../modules/vehicles';
 import { bookingRouter } from '../modules/bookings';
@@ -64,6 +65,8 @@ apiV1Router.get('/passenger/recent-activities', authenticateToken, (req, res) =>
 
 apiV1Router.use('/passengers', passengerRouter);
 apiV1Router.use('/passenger', passengerRouter);
+apiV1Router.use('/driver/earnings', driverEarningsRouter);
+apiV1Router.use('/drivers/earnings', driverEarningsRouter);
 apiV1Router.use('/drivers', driverRouter);
 apiV1Router.use('/vehicles', vehicleRouter);
 apiV1Router.use('/bookings', bookingRouter);

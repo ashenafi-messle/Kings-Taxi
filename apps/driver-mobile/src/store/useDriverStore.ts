@@ -115,6 +115,7 @@ interface DriverStoreState {
   rides: RideItem[];
   activeTrip: ActiveTripSession | null;
   lastCompletedTripSummary: CompletedTripSummary | null;
+  earningsInvalidationVersion: number;
   language: DriverLanguage;
   pushAlertsEnabled: boolean;
   soundAlertsEnabled: boolean;
@@ -143,6 +144,7 @@ interface DriverStoreState {
     finalCoords?: { latitude: number; longitude: number; accuracy?: number }
   ) => Promise<{ ok: boolean; rideId?: string; error?: string }>;
   clearCompletedTripSummary: () => void;
+  invalidateEarnings: () => void;
   submitRidePayment: (rideId: string, institutionName: string, transactionReference: string) => void;
   completeCheckout: (rideId: string) => void;
   setLanguage: (lang: DriverLanguage) => void;
@@ -169,6 +171,7 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
   rides: [],
   activeTrip: null,
   lastCompletedTripSummary: null,
+  earningsInvalidationVersion: 0,
   language: 'en',
   pushAlertsEnabled: true,
   soundAlertsEnabled: true,
@@ -324,8 +327,16 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
         const online =
           payload.availabilityStatus === 'AVAILABLE' ||
           payload.availabilityStatus === 'ONLINE';
-        set({ isOnline: online });
+        set((s) => ({
+          isOnline: online,
+          earningsInvalidationVersion: s.earningsInvalidationVersion + 1,
+        }));
         void get().syncDriverState();
+      },
+      onEarningsUpdated: () => {
+        set((s) => ({
+          earningsInvalidationVersion: s.earningsInvalidationVersion + 1,
+        }));
       },
       onAvailabilityChanged: (payload) => {
         const currentDriverId = get().auth.driverId;
@@ -557,6 +568,7 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
         activeTrip: null,
         lastCompletedTripSummary: summary,
         isOnline: true,
+        earningsInvalidationVersion: s.earningsInvalidationVersion + 1,
         rides: s.rides.map((r) =>
           r.id === rideId
             ? {
@@ -579,6 +591,8 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
   },
 
   clearCompletedTripSummary: () => set({ lastCompletedTripSummary: null }),
+  invalidateEarnings: () =>
+    set((s) => ({ earningsInvalidationVersion: s.earningsInvalidationVersion + 1 })),
 
   submitRidePayment: (rideId, institutionName, transactionReference) =>
     set((state) => ({

@@ -20,6 +20,7 @@ export interface DriverSocketCallbacks {
   onTripCompleted?: (payload: any) => void;
   onTripFareUpdated?: (payload: any) => void;
   onTripTrackingSync?: (payload: any) => void;
+  onEarningsUpdated?: (payload: any) => void;
 }
 
 class DriverSocketClient {
@@ -105,6 +106,10 @@ class DriverSocketClient {
 
     socket.on('trip:tracking:sync', (payload) => {
       callbacks.onTripTrackingSync?.(payload);
+    });
+
+    socket.on('driver:earnings:updated', (payload) => {
+      callbacks.onEarningsUpdated?.(payload);
     });
 
     this.socket = socket;

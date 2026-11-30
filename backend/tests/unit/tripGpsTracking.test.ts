@@ -46,6 +46,9 @@ const { mockPrisma, mockIo, mockRoomEmit } = vi.hoisted(() => {
     trip: {
       upsert: vi.fn(),
     },
+    driverEarningLedger: {
+      upsert: vi.fn().mockResolvedValue({ id: 'ledger-1', status: 'PENDING' }),
+    },
     auditLog: {
       create: vi.fn(),
     },

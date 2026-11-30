@@ -3,6 +3,8 @@ import { PaymentStatus } from '@prisma/client';
 import { prisma } from '../../core/database/prisma';
 import { ApiResponse } from '../../core/response/apiResponse';
 import { inventoryService } from '../hospitality/inventory.service';
+import { driverEarningsService } from '../earnings/driverEarnings.service';
+import { emitToDriver } from '../realtime/rideSocket';
 
 /**
  * Kings Taxi — Multi-Gateway Payment Module (Phase 5 Architectural Boundary)
@@ -121,8 +123,31 @@ paymentRouter.post('/webhook', async (req: Request, res: Response) => {
         }
       }
 
-      return { updatedPayment, syncItems };
+      // If Taxi Ride Booking, synchronize driver earning ledger settlement status
+      let updatedEarning: { driverId: string; id: string; status: string } | null = null;
+      if (payment.bookingId) {
+        const synced = await driverEarningsService.syncPaymentSettlement(tx, {
+          bookingId: payment.bookingId,
+          paymentId: updatedPayment.id,
+          paymentMethod: updatedPayment.paymentMethod,
+          paymentStatus: nextStatus,
+        });
+        if (synced) {
+          updatedEarning = { driverId: synced.driverId, id: synced.id, status: synced.status };
+        }
+      }
+
+      return { updatedPayment, syncItems, updatedEarning };
     });
+
+    if (txResult.updatedEarning) {
+      emitToDriver(txResult.updatedEarning.driverId, 'driver:earnings:updated', {
+        rideId: payment.bookingId,
+        ledgerId: txResult.updatedEarning.id,
+        status: txResult.updatedEarning.status,
+        updatedAt: new Date().toISOString(),
+      });
+    }
 
     if (payment.hotelBookingId && txResult.syncItems.length > 0) {
       inventoryService.emitSyncEvents(
