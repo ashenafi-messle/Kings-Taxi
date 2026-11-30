@@ -238,5 +238,55 @@ describe('Driver Earnings Ledger & API Service', () => {
       code: 'INVALID_DATE_RANGE',
       statusCode: 400,
     });
+
+    await expect(
+      driverEarningsService.getHistory('drv-1', {
+        page: Number('abc'),
+        limit: 15,
+        period: 'all',
+      })
+    ).rejects.toMatchObject({
+      code: 'INVALID_PAGINATION',
+      statusCode: 400,
+    });
+
+    await expect(
+      driverEarningsService.getHistory('drv-1', {
+        page: 1,
+        limit: 15,
+        period: 'invalid' as any,
+      })
+    ).rejects.toMatchObject({
+      code: 'INVALID_FILTER',
+      statusCode: 400,
+    });
+  });
+
+  it('returns zeroed overview and empty history for a driver with no ledger records', async () => {
+    mockPrisma.driverEarningLedger.aggregate.mockResolvedValue({
+      _sum: { netAmountMinor: null, grossAmountMinor: null, commissionAmountMinor: null },
+    });
+    mockPrisma.driverEarningLedger.count.mockResolvedValue(0);
+    mockPrisma.driverEarningLedger.findMany.mockResolvedValue([]);
+
+    const overview = await driverEarningsService.getOverview('drv-empty');
+    expect(overview.totalEarnings).toBe(0);
+    expect(overview.availableBalance).toBe(0);
+    expect(overview.pendingEarnings).toBe(0);
+    expect(overview.completedTrips).toBe(0);
+
+    const history = await driverEarningsService.getHistory('drv-empty', {
+      page: 1,
+      limit: 15,
+      period: 'all',
+    });
+    expect(history.items).toEqual([]);
+    expect(history.periodTotal).toBe(0);
+    expect(history.pagination).toEqual({
+      page: 1,
+      limit: 15,
+      total: 0,
+      totalPages: 1,
+    });
   });
 });

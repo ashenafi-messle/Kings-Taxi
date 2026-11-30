@@ -393,8 +393,15 @@ export class DriverEarningsService {
       status?: DriverEarningStatus;
     }
   ) {
-    const page = Math.max(1, Number(query.page || 1));
-    const limit = Math.min(50, Math.max(1, Number(query.limit || 20)));
+    if (query.page !== undefined && (!Number.isInteger(query.page) || query.page < 1)) {
+      throw new AppError('page must be a positive integer.', 400, 'INVALID_PAGINATION');
+    }
+    if (query.limit !== undefined && (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 100)) {
+      throw new AppError('limit must be an integer between 1 and 100.', 400, 'INVALID_PAGINATION');
+    }
+
+    const page = query.page ?? 1;
+    const limit = Math.min(50, query.limit ?? 20);
     const skip = (page - 1) * limit;
 
     const where: Prisma.DriverEarningLedgerWhereInput = { driverId };
@@ -414,6 +421,9 @@ export class DriverEarningsService {
     }
 
     const period = query.period || 'all';
+    if (!['today', 'week', 'month', 'custom', 'all'].includes(period)) {
+      throw new AppError('Invalid period filter. Expected today, week, month, custom, or all.', 400, 'INVALID_FILTER');
+    }
     const bounds = getAddisPeriodBoundaries();
 
     if (period === 'today') {

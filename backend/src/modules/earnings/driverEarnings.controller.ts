@@ -18,7 +18,16 @@ export class DriverEarningsController {
       if (err instanceof AppError) {
         return ApiResponse.error(res, err.code, err.message, err.statusCode);
       }
-      logger.error({ err: err?.message, driverId: req.user?.sub }, '[DriverEarningsController] Overview error');
+      logger.error(
+        {
+          endpoint: 'GET /api/v1/driver/earnings/overview',
+          requestId: (req.headers['x-request-id'] as string) || (res.locals?.requestId as string) || 'unknown',
+          prismaCode: err?.code || null,
+          err: err?.message,
+          driverId: req.user?.sub,
+        },
+        '[DriverEarningsController] Overview error'
+      );
       return ApiResponse.error(res, 'EARNINGS_OVERVIEW_ERROR', 'Failed to retrieve earnings overview.', 500);
     }
   }
@@ -32,8 +41,8 @@ export class DriverEarningsController {
 
       const { page, limit, period, startDate, endDate, transactionType, status } = req.query;
       const data = await driverEarningsService.getHistory(driverId, {
-        page: page ? Number(page) : undefined,
-        limit: limit ? Number(limit) : undefined,
+        page: page !== undefined ? Number(page) : undefined,
+        limit: limit !== undefined ? Number(limit) : undefined,
         period: period as any,
         startDate: startDate ? String(startDate) : undefined,
         endDate: endDate ? String(endDate) : undefined,
@@ -46,7 +55,16 @@ export class DriverEarningsController {
       if (err instanceof AppError) {
         return ApiResponse.error(res, err.code, err.message, err.statusCode);
       }
-      logger.error({ err: err?.message, driverId: req.user?.sub }, '[DriverEarningsController] History error');
+      logger.error(
+        {
+          endpoint: 'GET /api/v1/driver/earnings/history',
+          requestId: (req.headers['x-request-id'] as string) || (res.locals?.requestId as string) || 'unknown',
+          prismaCode: err?.code || null,
+          err: err?.message,
+          driverId: req.user?.sub,
+        },
+        '[DriverEarningsController] History error'
+      );
       return ApiResponse.error(res, 'EARNINGS_HISTORY_ERROR', 'Failed to retrieve earnings history.', 500);
     }
   }
@@ -63,7 +81,16 @@ export class DriverEarningsController {
       if (err instanceof AppError) {
         return ApiResponse.error(res, err.code, err.message, err.statusCode);
       }
-      logger.error({ err: err?.message, driverId: req.user?.sub }, '[DriverEarningsController] Detail error');
+      logger.error(
+        {
+          endpoint: 'GET /api/v1/driver/earnings/:transactionId',
+          requestId: (req.headers['x-request-id'] as string) || (res.locals?.requestId as string) || 'unknown',
+          prismaCode: err?.code || null,
+          err: err?.message,
+          driverId: req.user?.sub,
+        },
+        '[DriverEarningsController] Detail error'
+      );
       return ApiResponse.error(res, 'EARNINGS_DETAIL_ERROR', 'Failed to retrieve transaction detail.', 500);
     }
   }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -104,9 +104,13 @@ export default function EarningsScreen() {
   const [selectedDetail, setSelectedDetail] = useState<DriverEarningDetailDto | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
 
+  const inFlightRef = useRef(false);
+  const isFirstFocusRef = useRef(true);
+
   const fetchEarnings = useCallback(
     async (targetPeriod: EarningsPeriodFilter, targetPage = 1, mode: 'initial' | 'refresh' | 'more' = 'initial') => {
-      if (!isAuthenticated) return;
+      if (!isAuthenticated || inFlightRef.current) return;
+      inFlightRef.current = true;
       if (mode === 'initial') setIsLoading(true);
       if (mode === 'refresh') setIsRefreshing(true);
       if (mode === 'more') setIsLoadingMore(true);
@@ -126,6 +130,7 @@ export default function EarningsScreen() {
       } catch (err: any) {
         setError(err?.message || 'Unable to load earnings from the server.');
       } finally {
+        inFlightRef.current = false;
         setIsLoading(false);
         setIsRefreshing(false);
         setIsLoadingMore(false);
@@ -139,9 +144,13 @@ export default function EarningsScreen() {
     void fetchEarnings(period, 1, 'initial');
   }, [period, earningsInvalidationVersion]);
 
-  // Refresh when tab receives focus
+  // Refresh when returning to tab focus (skip initial mount to avoid duplicate fetch)
   useFocusEffect(
     useCallback(() => {
+      if (isFirstFocusRef.current) {
+        isFirstFocusRef.current = false;
+        return;
+      }
       void fetchEarnings(period, 1, 'refresh');
     }, [period])
   );
