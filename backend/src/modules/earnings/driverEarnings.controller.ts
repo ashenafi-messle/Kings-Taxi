@@ -3,6 +3,7 @@ import { DriverEarningStatus, DriverEarningTransactionType } from '@prisma/clien
 import { driverEarningsService } from './driverEarnings.service';
 import { ApiResponse } from '../../core/response/apiResponse';
 import { AppError } from '../../core/errors/appError';
+import { logger } from '../../core/logging/logger';
 
 export class DriverEarningsController {
   async getOverview(req: Request, res: Response) {
@@ -17,6 +18,7 @@ export class DriverEarningsController {
       if (err instanceof AppError) {
         return ApiResponse.error(res, err.code, err.message, err.statusCode);
       }
+      logger.error({ err: err?.message, driverId: req.user?.sub }, '[DriverEarningsController] Overview error');
       return ApiResponse.error(res, 'EARNINGS_OVERVIEW_ERROR', 'Failed to retrieve earnings overview.', 500);
     }
   }
@@ -44,6 +46,7 @@ export class DriverEarningsController {
       if (err instanceof AppError) {
         return ApiResponse.error(res, err.code, err.message, err.statusCode);
       }
+      logger.error({ err: err?.message, driverId: req.user?.sub }, '[DriverEarningsController] History error');
       return ApiResponse.error(res, 'EARNINGS_HISTORY_ERROR', 'Failed to retrieve earnings history.', 500);
     }
   }
@@ -60,6 +63,7 @@ export class DriverEarningsController {
       if (err instanceof AppError) {
         return ApiResponse.error(res, err.code, err.message, err.statusCode);
       }
+      logger.error({ err: err?.message, driverId: req.user?.sub }, '[DriverEarningsController] Detail error');
       return ApiResponse.error(res, 'EARNINGS_DETAIL_ERROR', 'Failed to retrieve transaction detail.', 500);
     }
   }
