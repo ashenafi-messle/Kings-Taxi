@@ -86,6 +86,13 @@ export default function ActiveRideScreen() {
   const [networkState, setNetworkState] = useState<NetworkState>(networkService.getNetworkState());
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(0);
 
+  // Recover active ride if user opens active screen without in-memory currentRide
+  useEffect(() => {
+    if (!currentRide?.id) {
+      void syncRideState();
+    }
+  }, [currentRide?.id]);
+
   // Monitor network transitions & auto-sync offline queue
   useEffect(() => {
     const unsub = networkService.addListener((state) => {

@@ -25,7 +25,7 @@ export default function IndexScreen() {
       if (isAuthenticated && token && user) {
         router.replace('/(tabs)');
       } else {
-        router.replace('/(auth)/welcome');
+        router.replace('/(auth)/login');
       }
     }
   }, [isSessionReady, isAuthenticated, token, user, router]);

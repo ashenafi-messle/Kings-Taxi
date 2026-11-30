@@ -10,8 +10,13 @@ import {
   RideItem,
   RideStatus,
 } from '../types/driver.types';
-import { logoutDriver, restoreDriverSession } from '../services/driverAuthService';
+import { logoutDriver } from '../services/driverAuthService';
 import { registerSessionExpiredHandler } from '../services/apiClient';
+import { DriverPreferenceStorage, DriverTokenStorage } from '../utils/secureStorage';
+import {
+  startBackgroundTripTracking,
+  stopBackgroundTripTracking,
+} from '../services/backgroundLocationTask';
 import {
   BackendRideRequestDto,
   driverRideService,
@@ -22,6 +27,7 @@ import { driverSocketClient } from '../services/driverSocketService';
 
 let queuedGpsSamples: GpsSamplePayload[] = [];
 let isFlushingGps = false;
+let driverColdStartCleared = false;
 
 function mapTrackingToActiveTrip(t: TripTrackingDto): ActiveTripSession {
   const startedAtMs = t.startedAt ? new Date(t.startedAt).getTime() : Date.now();
@@ -116,11 +122,14 @@ interface DriverStoreState {
   activeTrip: ActiveTripSession | null;
   lastCompletedTripSummary: CompletedTripSummary | null;
   earningsInvalidationVersion: number;
+  rememberedIdentifier: string;
+  isRemembered: boolean;
   language: DriverLanguage;
   pushAlertsEnabled: boolean;
   soundAlertsEnabled: boolean;
 
   restoreSession: () => Promise<void>;
+  setRememberedIdentifier: (identifier: string, remember: boolean) => Promise<void>;
   loginSuccess: (profile: DriverProfile, identifierUsed: string) => void;
   logout: () => Promise<void>;
   toggleAvailability: () => Promise<void>;
@@ -172,6 +181,8 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
   activeTrip: null,
   lastCompletedTripSummary: null,
   earningsInvalidationVersion: 0,
+  rememberedIdentifier: '',
+  isRemembered: false,
   language: 'en',
   pushAlertsEnabled: true,
   soundAlertsEnabled: true,
@@ -179,6 +190,7 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
   restoreSession: async () => {
     registerSessionExpiredHandler(() => {
       driverSocketClient.disconnect();
+      void DriverPreferenceStorage.setActiveBgRideId(null).catch(() => null);
       set({
         auth: {
           isAuthenticated: false,
@@ -196,32 +208,59 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
 
     set({ isRestoringSession: true });
     try {
-      const restored = await restoreDriverSession();
-      if (restored) {
+      const remembered = await DriverPreferenceStorage.getRememberedEmail().catch(() => '');
+
+      // Enforce fresh login on cold process start (swipe-away / OS termination).
+      // While the process remains alive in background, keep the in-memory session.
+      if (!driverColdStartCleared) {
+        driverColdStartCleared = true;
+        await DriverTokenStorage.clearTokens().catch(() => null);
+        await DriverPreferenceStorage.setActiveBgRideId(null).catch(() => null);
         set({
           auth: {
-            isAuthenticated: true,
-            driverId: restored.id,
-            identifierUsed: restored.email || restored.phone,
-            authenticatedAt: new Date().toISOString(),
+            isAuthenticated: false,
+            driverId: null,
+            identifierUsed: null,
+            authenticatedAt: null,
           },
-          profile: restored,
+          profile: null,
+          isOnline: false,
+          rides: [],
+          activeTrip: null,
+          rememberedIdentifier: remembered,
+          isRemembered: Boolean(remembered),
           isRestoringSession: false,
         });
         return;
       }
+
+      const current = get();
+      set({
+        rememberedIdentifier: remembered,
+        isRemembered: Boolean(remembered),
+        isRestoringSession: false,
+        auth: current.auth,
+      });
     } catch {
-      // Fallback to unauthenticated
+      set({
+        auth: {
+          isAuthenticated: false,
+          driverId: null,
+          identifierUsed: null,
+          authenticatedAt: null,
+        },
+        profile: null,
+        isRestoringSession: false,
+      });
     }
+  },
+
+  setRememberedIdentifier: async (identifier, remember) => {
+    const clean = remember ? identifier.trim() : '';
+    await DriverPreferenceStorage.setRememberedEmail(clean || null).catch(() => null);
     set({
-      auth: {
-        isAuthenticated: false,
-        driverId: null,
-        identifierUsed: null,
-        authenticatedAt: null,
-      },
-      profile: null,
-      isRestoringSession: false,
+      rememberedIdentifier: clean,
+      isRemembered: Boolean(clean),
     });
   },
 
@@ -241,6 +280,7 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
 
   logout: async () => {
     driverSocketClient.disconnect();
+    await stopBackgroundTripTracking();
     await logoutDriver();
     set({
       auth: {
@@ -299,9 +339,12 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
         try {
           const tracking = await driverRideService.getTripTracking(current.id);
           restoredActiveTrip = mapTrackingToActiveTrip(tracking);
+          void startBackgroundTripTracking(current.id);
         } catch {
           restoredActiveTrip = get().activeTrip;
         }
+      } else {
+        void stopBackgroundTripTracking();
       }
 
       set({
@@ -425,6 +468,7 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
     try {
       const started = await driverRideService.startTrip(rideId, coords);
       driverSocketClient.joinRideRoom(rideId);
+      void startBackgroundTripTracking(rideId);
       const startedAtMs = started?.startedAt ? new Date(started.startedAt).getTime() : Date.now();
       const startPt: GeoPoint = { latitude: coords.latitude, longitude: coords.longitude };
       queuedGpsSamples = [];
@@ -558,6 +602,7 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
       fareBreakdown: any;
     }) => {
       queuedGpsSamples = [];
+      void stopBackgroundTripTracking();
       const fb = res.fareBreakdown || {
         baseFare: 0,
         distanceFare: 0,

@@ -16,8 +16,9 @@ import { apiFetch } from '../config/api';
 
 const DEFAULT_MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const DEFAULT_GONDAR_COORDS = { latitude: 12.6074, longitude: 37.4589 };
+let cachedMapStyleUrl: string | null = null;
 
-export const InteractiveMap: React.FC<InteractiveMapProps> = ({
+const InteractiveMapInner: React.FC<InteractiveMapProps> = ({
   pickupCoords,
   destinationCoords,
   driverCoords,
@@ -28,18 +29,21 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   isOffline = false,
 }) => {
   const cameraRef = useRef<CameraRef | null>(null);
-  const [mapStyleUrl, setMapStyleUrl] = useState<string>(DEFAULT_MAP_STYLE_URL);
-  const [isLoadingMap, setIsLoadingMap] = useState(true);
+  const lastCameraRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
+  const [mapStyleUrl, setMapStyleUrl] = useState<string>(cachedMapStyleUrl || DEFAULT_MAP_STYLE_URL);
+  const [isLoadingMap, setIsLoadingMap] = useState(!cachedMapStyleUrl);
   const [mapError, setMapError] = useState(false);
   const [mapRetryKey, setMapRetryKey] = useState(0);
 
   const center = driverCoords || pickupCoords || destinationCoords || DEFAULT_GONDAR_COORDS;
 
   useEffect(() => {
+    if (cachedMapStyleUrl) return;
     let mounted = true;
     apiFetch<{ mapStyleUrl?: string }>('/maps/config')
       .then((res) => {
         if (mounted && res.success && res.data?.mapStyleUrl) {
+          cachedMapStyleUrl = res.data.mapStyleUrl;
           setMapStyleUrl(res.data.mapStyleUrl);
         }
       })
@@ -52,13 +56,22 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   }, []);
 
   useEffect(() => {
-    if (driverCoords && cameraRef.current) {
-      cameraRef.current.setCamera({
-        centerCoordinate: [driverCoords.longitude, driverCoords.latitude],
-        zoomLevel: 14,
-        animationDuration: 500,
-      });
-    }
+    if (!driverCoords || !cameraRef.current) return;
+    const now = Date.now();
+    const prev = lastCameraRef.current;
+    const movedEnough =
+      !prev ||
+      Math.abs(prev.lat - driverCoords.latitude) >= 0.00015 ||
+      Math.abs(prev.lon - driverCoords.longitude) >= 0.00015;
+    const elapsedEnough = !prev || now - prev.ts >= 1500;
+    if (!movedEnough || !elapsedEnough) return;
+
+    lastCameraRef.current = { lat: driverCoords.latitude, lon: driverCoords.longitude, ts: now };
+    cameraRef.current.setCamera({
+      centerCoordinate: [driverCoords.longitude, driverCoords.latitude],
+      zoomLevel: 14,
+      animationDuration: 450,
+    });
   }, [driverCoords?.latitude, driverCoords?.longitude]);
 
   const plannedRouteGeoJson = useMemo(() => {
@@ -218,6 +231,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     </View>
   );
 };
+
+export const InteractiveMap = React.memo(InteractiveMapInner);
 
 const styles = StyleSheet.create({
   container: {

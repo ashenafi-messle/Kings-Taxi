@@ -54,7 +54,7 @@ export class ErrorBoundary extends Component<Props, State> {
   public handleSignIn = () => {
     this.setState({ hasError: false, error: null });
     try {
-      router.replace('/(auth)/welcome');
+      router.replace('/(auth)/login');
     } catch {
       // Fallback
     }

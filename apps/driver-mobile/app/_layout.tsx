@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useDriverStore } from '../src/store/useDriverStore';
 import { Colors } from '../src/theme/tokens';
+import '../src/services/backgroundLocationTask';
 
 export default function RootLayout() {
   const isAuthenticated = useDriverStore((s) => s.auth.isAuthenticated);

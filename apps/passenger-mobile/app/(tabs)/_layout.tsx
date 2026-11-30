@@ -1,5 +1,5 @@
 import React from 'react';
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -12,11 +12,19 @@ import {
 } from 'lucide-react-native';
 import { theme } from '../../src/theme';
 import { useTranslation } from '../../src/i18n';
+import { useAuthStore } from '../../src/stores';
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { t } = useTranslation(['navigation']);
+  const isSessionReady = useAuthStore((s) => s.isSessionReady);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const token = useAuthStore((s) => s.token);
+
+  if (isSessionReady && (!isAuthenticated || !token)) {
+    return <Redirect href="/(auth)/login" />;
+  }
 
   // Responsive device width breakpoint (small screens e.g., 320-359px)
   const isSmallScreen = width < 360;

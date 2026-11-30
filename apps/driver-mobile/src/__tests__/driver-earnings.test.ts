@@ -18,8 +18,28 @@ vi.mock('../services/driverAuthService', () => ({
   restoreDriverSession: vi.fn().mockResolvedValue(null),
 }));
 
+vi.mock('../utils/secureStorage', () => ({
+  DriverTokenStorage: {
+    clearTokens: vi.fn().mockResolvedValue(undefined),
+    getAccessToken: vi.fn().mockResolvedValue(null),
+    getRefreshToken: vi.fn().mockResolvedValue(null),
+    saveTokens: vi.fn().mockResolvedValue(undefined),
+  },
+  DriverPreferenceStorage: {
+    getRememberedEmail: vi.fn().mockResolvedValue(''),
+    setRememberedEmail: vi.fn().mockResolvedValue(undefined),
+    getActiveBgRideId: vi.fn().mockResolvedValue(null),
+    setActiveBgRideId: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
 vi.mock('../services/driverRideService', () => ({
   driverRideService: {},
+}));
+
+vi.mock('../services/backgroundLocationTask', () => ({
+  startBackgroundTripTracking: vi.fn().mockResolvedValue(true),
+  stopBackgroundTripTracking: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('../services/driverSocketService', () => ({

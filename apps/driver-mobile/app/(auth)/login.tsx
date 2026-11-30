@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -13,21 +13,32 @@ import {
 } from 'react-native';
 import { Link } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Eye, EyeOff, Lock, ShieldCheck, User } from 'lucide-react-native';
+import { Check, Eye, EyeOff, Lock, ShieldCheck, User } from 'lucide-react-native';
 import { BRAND_LOGO_URL, CardShadow, Colors, Radius, Spacing } from '../../src/theme/tokens';
 import { loginDriver } from '../../src/services/driverAuthService';
 import { useDriverStore } from '../../src/store/useDriverStore';
 
 export default function DriverLoginScreen() {
   const loginSuccess = useDriverStore((s) => s.loginSuccess);
+  const rememberedIdentifier = useDriverStore((s) => s.rememberedIdentifier);
+  const isRemembered = useDriverStore((s) => s.isRemembered);
+  const setRememberedIdentifier = useDriverStore((s) => s.setRememberedIdentifier);
 
-  const [identifier, setIdentifier] = useState('');
+  const [identifier, setIdentifier] = useState(rememberedIdentifier || '');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(isRemembered);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [logoLoading, setLogoLoading] = useState(true);
   const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    if (rememberedIdentifier && !identifier) {
+      setIdentifier(rememberedIdentifier);
+      setRememberMe(true);
+    }
+  }, [rememberedIdentifier]);
 
   const handleLogin = async () => {
     if (isLoading) return;
@@ -46,6 +57,7 @@ export default function DriverLoginScreen() {
     setIsLoading(true);
     try {
       const profile = await loginDriver(trimmedId, password);
+      await setRememberedIdentifier(trimmedId, rememberMe);
       loginSuccess(profile, trimmedId);
     } catch (err: any) {
       setError(err?.message || 'Unable to sign in right now. Please try again.');
@@ -161,6 +173,31 @@ export default function DriverLoginScreen() {
                 </Pressable>
               </View>
             </View>
+
+            <Pressable
+              onPress={() => setRememberMe((v) => !v)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: Spacing.md }}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: rememberMe }}
+            >
+              <View
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: 5,
+                  borderWidth: 1.5,
+                  borderColor: rememberMe ? Colors.primaryBlack : Colors.border,
+                  backgroundColor: rememberMe ? Colors.primaryBlack : Colors.cardWhite,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {rememberMe ? <Check size={13} color={Colors.cardWhite} strokeWidth={3} /> : null}
+              </View>
+              <Text style={{ fontSize: 13, fontWeight: '600', color: Colors.primaryBlack }}>
+                Remember my email address
+              </Text>
+            </Pressable>
 
             <Pressable
               onPress={handleLogin}

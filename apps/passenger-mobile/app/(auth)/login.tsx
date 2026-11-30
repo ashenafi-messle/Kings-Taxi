@@ -24,7 +24,7 @@ import {
   PrimaryButton,
   LanguageSelectorModal,
 } from '../../src/components';
-import { useAuthStore, useSettingsStore } from '../../src/stores';
+import { useAuthStore, useRideStore, useSettingsStore } from '../../src/stores';
 import { useTranslation, SUPPORTED_LANGUAGES } from '../../src/i18n';
 
 export default function LoginScreen() {
@@ -111,6 +111,7 @@ export default function LoginScreen() {
     setError('');
     const result = await loginWithEmail(identifier.trim(), password, rememberAccount);
     if (result.success) {
+      void useRideStore.getState().syncRideState().catch(() => null);
       router.replace('/(tabs)');
     } else {
       setError(result.error || t('validation:passwordRequired'));

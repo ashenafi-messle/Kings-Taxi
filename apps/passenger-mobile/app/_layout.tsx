@@ -1,11 +1,11 @@
 import React, { useEffect } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { theme } from '../src/theme';
-import { useSettingsStore, useAuthStore } from '../src/stores';
+import { useSettingsStore, useAuthStore, useRideStore } from '../src/stores';
 import { ErrorBoundary } from '../src/components';
 import '../src/i18n';
 
@@ -28,6 +28,16 @@ export default function RootLayout() {
       console.warn('Failed to restore language settings:', err);
     });
     useAuthStore.getState().loadInitialAuth().catch(() => null);
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        const auth = useAuthStore.getState();
+        if (auth.isAuthenticated && auth.token) {
+          useRideStore.getState().syncRideState().catch(() => null);
+        }
+      }
+    });
+    return () => sub.remove();
   }, [initSettings]);
 
   // Web accessibility focus guard: prevents "Blocked aria-hidden on an element because its descendant retained focus"

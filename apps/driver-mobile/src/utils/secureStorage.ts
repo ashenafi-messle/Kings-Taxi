@@ -63,3 +63,32 @@ export const DriverTokenStorage = {
     ]);
   },
 };
+
+const REMEMBERED_EMAIL_KEY = 'kt_driver_remembered_email';
+const ACTIVE_BG_RIDE_ID_KEY = 'kt_driver_active_bg_ride_id';
+
+export const DriverPreferenceStorage = {
+  async getRememberedEmail(): Promise<string> {
+    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+      return localStorage.getItem(REMEMBERED_EMAIL_KEY) || '';
+    }
+    return (await getSecureItem(REMEMBERED_EMAIL_KEY)) || '';
+  },
+  async setRememberedEmail(email: string | null): Promise<void> {
+    const trimmed = email?.trim() || '';
+    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+      if (trimmed) localStorage.setItem(REMEMBERED_EMAIL_KEY, trimmed);
+      else localStorage.removeItem(REMEMBERED_EMAIL_KEY);
+      return;
+    }
+    if (trimmed) await setSecureItem(REMEMBERED_EMAIL_KEY, trimmed);
+    else await deleteSecureItem(REMEMBERED_EMAIL_KEY);
+  },
+  async getActiveBgRideId(): Promise<string | null> {
+    return getSecureItem(ACTIVE_BG_RIDE_ID_KEY);
+  },
+  async setActiveBgRideId(rideId: string | null): Promise<void> {
+    if (rideId) await setSecureItem(ACTIVE_BG_RIDE_ID_KEY, rideId);
+    else await deleteSecureItem(ACTIVE_BG_RIDE_ID_KEY);
+  },
+};
