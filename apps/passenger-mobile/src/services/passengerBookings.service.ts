@@ -1,4 +1,4 @@
-import { API_CONFIG, buildApiUrl } from '../config/api';
+import { API_CONFIG, apiFetch, buildApiUrl } from '../config/api';
 import { useAuthStore } from '../stores/auth.store';
 import {
   ApiResponse,
@@ -12,6 +12,29 @@ import {
 import { RideService } from './ride.service';
 import { HotelService } from './hotel.service';
 import { HeritageService } from './heritage.service';
+
+export function isBookingCancellable(item: UnifiedBookingItem): boolean {
+  if (!item) return false;
+  if (
+    item.normalizedStatus === 'COMPLETED' ||
+    item.normalizedStatus === 'CANCELLED' ||
+    item.normalizedStatus === 'DECLINED'
+  ) {
+    return false;
+  }
+
+  const raw = (item.status || '').toUpperCase();
+  if (item.type === 'RIDE') {
+    return ['REQUESTED', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED', 'PENDING'].includes(raw);
+  }
+  if (item.type === 'HOTEL') {
+    return ['PENDING', 'CONFIRMED', 'PENDING_PAYMENT'].includes(raw);
+  }
+  if (item.type === 'HERITAGE') {
+    return ['PENDING', 'CONFIRMED', 'GUIDE_ASSIGNED', 'VEHICLE_ASSIGNED', 'PENDING_PAYMENT'].includes(raw);
+  }
+  return false;
+}
 
 export class PassengerBookingsService {
   /**
@@ -540,6 +563,53 @@ export class PassengerBookingsService {
     return {
       success: true,
       data: [],
+    };
+  }
+
+  /**
+   * Cancels an eligible Ride, Hotel, or Heritage Tour booking via the authoritative backend API.
+   */
+  static async cancelBooking(
+    item: UnifiedBookingItem,
+    reason?: string
+  ): Promise<ApiResponse<any>> {
+    if (!isBookingCancellable(item)) {
+      return {
+        success: false,
+        data: null,
+        error: 'This booking is no longer eligible for cancellation.',
+      };
+    }
+
+    const cleanReason = (reason || 'Cancelled by passenger').trim();
+
+    if (item.type === 'RIDE') {
+      return apiFetch<any>(`/rides/requests/${encodeURIComponent(item.id)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cleanReason }),
+      });
+    }
+
+    if (item.type === 'HOTEL') {
+      const refOrId = item.reference || item.id;
+      return apiFetch<any>(`/hotel-bookings/${encodeURIComponent(refOrId)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cleanReason }),
+      });
+    }
+
+    if (item.type === 'HERITAGE') {
+      const refOrId = item.reference || item.id;
+      return apiFetch<any>(`/heritage/bookings/${encodeURIComponent(refOrId)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ cancellationReason: cleanReason }),
+      });
+    }
+
+    return {
+      success: false,
+      data: null,
+      error: 'Cancellation is not supported for this booking type.',
     };
   }
 }

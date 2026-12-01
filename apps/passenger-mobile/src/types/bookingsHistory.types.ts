@@ -61,6 +61,8 @@ export interface UnifiedBookingItem {
   paymentStatus: UnifiedPaymentStatus;
   currency: string;
   totalAmount: number;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
   summaryDetails: UnifiedBookingSummaryDetails;
 }
 

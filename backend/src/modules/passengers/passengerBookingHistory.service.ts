@@ -85,6 +85,8 @@ export interface UnifiedBookingItem {
   paymentStatus: UnifiedPaymentStatus;
   currency: string;
   totalAmount: number;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
   summaryDetails: UnifiedBookingSummaryDetails;
 }
 
@@ -138,7 +140,7 @@ export function normalizeBookingStatus(type: BookingType, rawStatus: string): No
   const s = (rawStatus || '').toUpperCase();
   if (type === 'RIDE') {
     if (s === 'TRIP_COMPLETED') return 'COMPLETED';
-    if (s === 'CANCELLED') return 'CANCELLED';
+    if (['CANCELLED', 'REJECTED', 'EXPIRED'].includes(s)) return 'CANCELLED';
     if (['TRIP_STARTED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED'].includes(s)) return 'IN_PROGRESS';
     if (s === 'DRIVER_ASSIGNED') return 'CONFIRMED';
     return 'PENDING';
@@ -400,6 +402,8 @@ export class PassengerBookingHistoryService {
                 paymentStatus: (b.payment?.paymentStatus || 'PENDING') as UnifiedPaymentStatus,
                 currency: b.currency || 'ETB',
                 totalAmount: fare,
+                cancelledAt: b.cancelledAt ? b.cancelledAt.toISOString() : null,
+                cancellationReason: b.cancellationReason || null,
                 summaryDetails: {
                   pickupLocation: b.pickupLocation,
                   destinationLocation: b.destinationLocation,
@@ -505,6 +509,8 @@ export class PassengerBookingHistoryService {
                 paymentStatus: (h.payment?.paymentStatus || h.paymentStatus || 'PENDING') as UnifiedPaymentStatus,
                 currency: h.currency || 'ETB',
                 totalAmount: Number(h.grandTotal) || 0,
+                cancelledAt: h.cancelledAt ? h.cancelledAt.toISOString() : null,
+                cancellationReason: null,
                 summaryDetails: {
                   hotelName: h.hotel?.name,
                   hotelCity: h.hotel?.city,
@@ -707,6 +713,8 @@ export class PassengerBookingHistoryService {
                 paymentStatus: (t.payment?.paymentStatus || t.paymentStatus || 'PENDING') as UnifiedPaymentStatus,
                 currency: t.currency || 'ETB',
                 totalAmount: Number(t.totalAmount) || 0,
+                cancelledAt: t.cancelledAt ? t.cancelledAt.toISOString() : null,
+                cancellationReason: t.cancellationReason || null,
                 summaryDetails: {
                   packageName: t.package?.name,
                   vehicleOptionName: t.vehicleOption?.displayName,

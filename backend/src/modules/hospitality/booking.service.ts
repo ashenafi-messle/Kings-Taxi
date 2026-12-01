@@ -848,11 +848,16 @@ export class HospitalityBookingService {
   }
 
   /**
-   * Public: Cancel booking by passenger
+   * Public: Cancel booking by passenger (accepts bookingReference or UUID id)
    */
-  async cancelBooking(bookingReference: string, passengerId: string) {
-    const booking = await prisma.hotelBooking.findUnique({
-      where: { bookingReference },
+  async cancelBooking(bookingRefOrId: string, passengerId: string) {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      bookingRefOrId
+    );
+    const booking = await prisma.hotelBooking.findFirst({
+      where: isUuid
+        ? { OR: [{ id: bookingRefOrId }, { bookingReference: bookingRefOrId }] }
+        : { bookingReference: bookingRefOrId },
     });
     if (!booking) throw new Error('BOOKING_NOT_FOUND: Booking does not exist');
 
@@ -864,11 +869,33 @@ export class HospitalityBookingService {
       return booking; // Idempotent
     }
 
-    if (booking.bookingStatus === HotelBookingStatus.COMPLETED) {
-      throw new Error('CANNOT_CANCEL: Completed stay cannot be cancelled');
+    if (booking.bookingStatus === HotelBookingStatus.COMPLETED || booking.bookingStatus === HotelBookingStatus.CHECKED_IN) {
+      throw new Error('CANNOT_CANCEL: Active or completed stay cannot be cancelled');
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const claim = await tx.hotelBooking.updateMany({
+        where: {
+          id: booking.id,
+          passengerId,
+          bookingStatus: {
+            notIn: [HotelBookingStatus.CANCELLED, HotelBookingStatus.COMPLETED, HotelBookingStatus.CHECKED_IN],
+          },
+        },
+        data: {
+          bookingStatus: HotelBookingStatus.CANCELLED,
+          cancelledAt: new Date(),
+        },
+      });
+
+      if (claim.count === 0) {
+        const latest = await tx.hotelBooking.findUnique({ where: { id: booking.id } });
+        if (latest?.bookingStatus === HotelBookingStatus.CANCELLED) {
+          return { cancelledBooking: latest, releasedItems: [] };
+        }
+        throw new Error('CANNOT_CANCEL: Booking is no longer cancellable');
+      }
+
       const releasedItems = await inventoryService.releaseReservation(
         tx,
         booking.id,
@@ -877,15 +904,11 @@ export class HospitalityBookingService {
         'Cancelled by passenger'
       );
 
-      const cancelledBooking = await tx.hotelBooking.update({
-        where: { bookingReference },
-        data: {
-          bookingStatus: HotelBookingStatus.CANCELLED,
-          cancelledAt: new Date(),
-        },
+      const cancelledBooking = await tx.hotelBooking.findUnique({
+        where: { id: booking.id },
       });
 
-      return { cancelledBooking, releasedItems };
+      return { cancelledBooking: cancelledBooking || booking, releasedItems };
     });
 
     if (result.releasedItems.length > 0) {

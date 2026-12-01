@@ -341,14 +341,15 @@ export class HeritageController {
     try {
       const passengerId = (req as any).user?.sub || (req as any).user?.userId || (req as any).user?.id;
       const { bookingReference } = req.params;
-      const parsed = cancelTourBookingSchema.parse(req.body);
+      const parsed = cancelTourBookingSchema.parse(req.body || {});
       const userRole = (req as any).user?.role;
       const isAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
+      const reason = parsed.cancellationReason || parsed.reason || 'Cancelled by passenger';
 
       const cancelled = await heritageTourBookingService.cancelBooking(
         passengerId,
         bookingReference,
-        parsed.cancellationReason,
+        reason,
         isAdmin
       );
 
@@ -358,9 +359,17 @@ export class HeritageController {
         message: 'Heritage tour booking successfully cancelled',
       });
     } catch (err: any) {
-      return res.status(400).json({
+      const msg = err?.message || 'Unable to cancel heritage booking';
+      const status = msg.includes('Access denied')
+        ? 403
+        : msg.includes('not found')
+        ? 404
+        : msg.startsWith('CANNOT_CANCEL:')
+        ? 409
+        : 400;
+      return res.status(status).json({
         success: false,
-        message: err.message,
+        message: msg.replace(/^CANNOT_CANCEL:\s*/, ''),
       });
     }
   }

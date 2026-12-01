@@ -482,12 +482,17 @@ export class HeritageTourBookingService {
    */
   async getBookingByReference(
     passengerId: string,
-    bookingReference: string,
+    bookingRefOrId: string,
     isAdmin: boolean = false
   ) {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      bookingRefOrId
+    );
     try {
-      const booking = await prisma.heritageTourBooking.findUnique({
-        where: { bookingReference },
+      const booking = await prisma.heritageTourBooking.findFirst({
+        where: isUuid
+          ? { OR: [{ id: bookingRefOrId }, { bookingReference: bookingRefOrId }] }
+          : { bookingReference: bookingRefOrId },
         include: {
           package: true,
           vehicleOption: true,
@@ -511,7 +516,7 @@ export class HeritageTourBookingService {
       if (err.message.includes('Access denied')) throw err;
     }
 
-    const fallback = fallbackBookingsCache.get(bookingReference);
+    const fallback = fallbackBookingsCache.get(bookingRefOrId);
     if (fallback) {
       if (!isAdmin && fallback.passengerId !== passengerId) {
         throw new Error('Access denied: You cannot view bookings belonging to another passenger.');
@@ -536,24 +541,42 @@ export class HeritageTourBookingService {
       throw new Error(`Booking '${bookingReference}' not found.`);
     }
 
-    if (['COMPLETED', 'CANCELLED', 'REJECTED'].includes(booking.bookingStatus)) {
-      throw new Error(`Cannot cancel booking with current status '${booking.bookingStatus}'.`);
+    if (booking.bookingStatus === 'CANCELLED') {
+      return booking; // Idempotent
+    }
+
+    if (['COMPLETED', 'REJECTED', 'IN_PROGRESS'].includes(booking.bookingStatus)) {
+      throw new Error(`CANNOT_CANCEL: Cannot cancel booking with current status '${booking.bookingStatus}'.`);
     }
 
     try {
-      return await prisma.heritageTourBooking.update({
-        where: { bookingReference },
-        data: {
-          bookingStatus: 'CANCELLED',
-          cancellationReason: reason,
-          cancelledAt: new Date(),
-        },
+      return await prisma.$transaction(async (tx) => {
+        const claim = await tx.heritageTourBooking.updateMany({
+          where: {
+            id: booking.id,
+            bookingStatus: { notIn: ['COMPLETED', 'CANCELLED', 'REJECTED', 'IN_PROGRESS'] },
+          },
+          data: {
+            bookingStatus: 'CANCELLED',
+            cancellationReason: reason,
+            cancelledAt: new Date(),
+          },
+        });
+
+        if (claim.count === 0) {
+          const latest = await tx.heritageTourBooking.findUnique({ where: { id: booking.id } });
+          if (latest?.bookingStatus === 'CANCELLED') return latest;
+          throw new Error('CANNOT_CANCEL: Booking is no longer cancellable.');
+        }
+
+        return await tx.heritageTourBooking.findUnique({ where: { id: booking.id } });
       });
-    } catch {
+    } catch (err: any) {
+      if (err?.message?.startsWith('CANNOT_CANCEL:')) throw err;
       booking.bookingStatus = 'CANCELLED';
       booking.cancellationReason = reason;
       booking.cancelledAt = new Date().toISOString();
-      fallbackBookingsCache.set(bookingReference, booking);
+      fallbackBookingsCache.set(booking.bookingReference || bookingReference, booking);
       return booking;
     }
   }

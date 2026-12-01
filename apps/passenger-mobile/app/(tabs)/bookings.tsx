@@ -36,7 +36,10 @@ import {
   EmptyState,
   StatusBadge,
 } from '../../src/components';
-import { PassengerBookingsService } from '../../src/services/passengerBookings.service';
+import {
+  isBookingCancellable,
+  PassengerBookingsService,
+} from '../../src/services/passengerBookings.service';
 import {
   UnifiedBookingItem,
   PassengerBookingHistorySummary,
@@ -47,6 +50,7 @@ import { formatETB } from '../../src/utils/currency';
 import { formatDateShort } from '../../src/utils/date';
 import { useTranslation } from '../../src/i18n';
 import { useAuthStore } from '../../src/stores/auth.store';
+import { useRideStore } from '../../src/stores/ride.store';
 
 type TabType = 'ALL' | 'RIDE' | 'HOTEL' | 'LOUNGE' | 'HERITAGE';
 
@@ -72,9 +76,14 @@ export default function BookingsScreen() {
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Selected Booking Detail Modal
+  // Selected Booking Detail Modal & Cancellation State
   const [selectedItem, setSelectedItem] = useState<UnifiedBookingItem | null>(null);
   const [isModalVisible, setIsModalVisible] = useState<boolean>(false);
+  const [showCancelConfirm, setShowCancelConfirm] = useState<boolean>(false);
+  const [selectedCancelReason, setSelectedCancelReason] = useState<string>('Changed plans');
+  const [isCancelling, setIsCancelling] = useState<boolean>(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelSuccessMsg, setCancelSuccessMsg] = useState<string | null>(null);
 
   const tabs: TabConfig[] = useMemo(
     () => [
@@ -132,10 +141,6 @@ export default function BookingsScreen() {
     []
   );
 
-  useEffect(() => {
-    loadBookings(activeTab, 1, false);
-  }, [activeTab, loadBookings]);
-
   useFocusEffect(
     useCallback(() => {
       loadBookings(activeTab, 1, false);
@@ -143,9 +148,14 @@ export default function BookingsScreen() {
   );
 
   useEffect(() => {
+    let lastResumeFetchMs = 0;
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
-        loadBookings(activeTab, 1, false);
+        const now = Date.now();
+        if (now - lastResumeFetchMs >= 5000) {
+          lastResumeFetchMs = now;
+          loadBookings(activeTab, 1, false);
+        }
       }
     });
     return () => subscription.remove();
@@ -170,7 +180,60 @@ export default function BookingsScreen() {
 
   const handleCardPress = (item: UnifiedBookingItem) => {
     setSelectedItem(item);
+    setCancelError(null);
+    setCancelSuccessMsg(null);
+    setShowCancelConfirm(false);
     setIsModalVisible(true);
+  };
+
+  const handleConfirmCancelBooking = async () => {
+    if (!selectedItem || isCancelling) return;
+    setIsCancelling(true);
+    setCancelError(null);
+
+    try {
+      const res = await PassengerBookingsService.cancelBooking(selectedItem, selectedCancelReason);
+      if (!res.success) {
+        setCancelError(res.error || 'Unable to cancel booking. Please try again.');
+        setIsCancelling(false);
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedItem: UnifiedBookingItem = {
+        ...selectedItem,
+        status: 'CANCELLED',
+        normalizedStatus: 'CANCELLED',
+        cancelledAt: res.data?.cancelledAt || nowIso,
+        cancellationReason: res.data?.cancellationReason || selectedCancelReason,
+      };
+
+      setSelectedItem(updatedItem);
+      setItems((prev) =>
+        prev.map((entry) =>
+          entry.id === updatedItem.id && entry.type === updatedItem.type ? updatedItem : entry
+        )
+      );
+      setShowCancelConfirm(false);
+      setCancelSuccessMsg(
+        selectedItem.paymentStatus === 'SUCCESS'
+          ? 'Booking cancelled. Payment records are preserved; any refund requires administrative handling.'
+          : 'Booking cancelled successfully.'
+      );
+
+      if (selectedItem.type === 'RIDE') {
+        const activeRide = useRideStore.getState().currentRide;
+        if (activeRide?.id === selectedItem.id) {
+          useRideStore.getState().resetRide();
+        }
+      }
+
+      void loadBookings(activeTab, 1, false);
+    } catch (err: any) {
+      setCancelError(err?.message || 'Unable to cancel booking right now.');
+    } finally {
+      setIsCancelling(false);
+    }
   };
 
   const handleOpenReceiptOrDetails = (item: UnifiedBookingItem) => {
@@ -599,6 +662,42 @@ export default function BookingsScreen() {
                     </View>
                   )}
 
+                  {/* Cancellation Metadata (when cancelled) */}
+                  {(selectedItem.normalizedStatus === 'CANCELLED' || selectedItem.cancelledAt) && (
+                    <View style={styles.cancelledInfoBox}>
+                      <Text style={styles.cancelledInfoTitle}>Booking Cancelled</Text>
+                      {selectedItem.cancelledAt ? (
+                        <Text style={styles.cancelledInfoText}>
+                          Cancelled on: {formatDateShort(selectedItem.cancelledAt)}
+                        </Text>
+                      ) : null}
+                      {selectedItem.cancellationReason ? (
+                        <Text style={styles.cancelledInfoText}>
+                          Reason: {selectedItem.cancellationReason}
+                        </Text>
+                      ) : null}
+                      {selectedItem.paymentStatus === 'SUCCESS' ? (
+                        <Text style={styles.cancelledPaymentNote}>
+                          Payment record preserved. Any eligible refund requires administrative handling.
+                        </Text>
+                      ) : null}
+                    </View>
+                  )}
+
+                  {cancelSuccessMsg ? (
+                    <View style={styles.cancelSuccessBanner}>
+                      <CheckCircle2 size={16} color="#15803D" />
+                      <Text style={styles.cancelSuccessText}>{cancelSuccessMsg}</Text>
+                    </View>
+                  ) : null}
+
+                  {cancelError ? (
+                    <View style={styles.cancelErrorBanner}>
+                      <AlertCircle size={16} color="#B91C1C" />
+                      <Text style={styles.cancelErrorText}>{cancelError}</Text>
+                    </View>
+                  ) : null}
+
                   {/* Total Amount Box */}
                   <View style={styles.detailAmountBox}>
                     <Text style={styles.detailAmountLabel}>Total Amount</Text>
@@ -618,6 +717,24 @@ export default function BookingsScreen() {
                       {selectedItem.type === 'RIDE' ? 'View Journey Receipt' : 'View Service Details'}
                     </Text>
                   </TouchableOpacity>
+                  {isBookingCancellable(selectedItem) && (
+                    <TouchableOpacity
+                      style={[styles.modalCancelBtn, isCancelling && styles.modalBtnDisabled]}
+                      disabled={isCancelling}
+                      onPress={() => {
+                        setCancelError(null);
+                        setShowCancelConfirm(true);
+                      }}
+                    >
+                      <Text style={styles.modalCancelBtnText}>
+                        {selectedItem.type === 'RIDE'
+                          ? 'Cancel Ride'
+                          : selectedItem.type === 'HOTEL'
+                            ? 'Cancel Hotel Booking'
+                            : 'Cancel Tour Booking'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     style={styles.modalSecondaryBtn}
                     onPress={() => setIsModalVisible(false)}
@@ -627,6 +744,91 @@ export default function BookingsScreen() {
                 </View>
               </>
             )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Cancellation Confirmation Modal */}
+      <Modal
+        visible={showCancelConfirm && Boolean(selectedItem)}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => {
+          if (!isCancelling) setShowCancelConfirm(false);
+        }}
+      >
+        <View style={styles.confirmOverlay}>
+          <View style={styles.confirmCard}>
+            <Text style={styles.confirmTitle}>
+              {selectedItem?.type === 'RIDE'
+                ? 'Cancel Your Ride?'
+                : selectedItem?.type === 'HOTEL'
+                  ? 'Cancel Hotel Reservation?'
+                  : 'Cancel Heritage Tour?'}
+            </Text>
+            <Text style={styles.confirmMessage}>
+              Are you sure you want to cancel this booking? This action will update your booking status.
+            </Text>
+            {selectedItem?.type === 'RIDE' &&
+              ['DRIVER_ASSIGNED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED'].includes(
+                (selectedItem.status || '').toUpperCase()
+              ) && (
+                <Text style={styles.confirmNotice}>
+                  Your assigned driver will be notified of this cancellation.
+                </Text>
+              )}
+            {selectedItem?.paymentStatus === 'SUCCESS' && (
+              <Text style={styles.confirmNotice}>
+                Payment records will be preserved. Any refund requires administrative handling.
+              </Text>
+            )}
+
+            <View style={styles.reasonChipsWrap}>
+              {['Changed plans', 'Booked by mistake', 'Schedule changed', 'Found another option'].map(
+                (reason) => {
+                  const active = selectedCancelReason === reason;
+                  return (
+                    <TouchableOpacity
+                      key={reason}
+                      style={[styles.reasonChip, active && styles.reasonChipActive]}
+                      onPress={() => setSelectedCancelReason(reason)}
+                      disabled={isCancelling}
+                    >
+                      <Text style={[styles.reasonChipText, active && styles.reasonChipTextActive]}>
+                        {reason}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                }
+              )}
+            </View>
+
+            {cancelError ? (
+              <Text style={styles.confirmErrorText}>{cancelError}</Text>
+            ) : null}
+
+            <View style={styles.confirmActions}>
+              <TouchableOpacity
+                style={styles.keepBtn}
+                disabled={isCancelling}
+                onPress={() => setShowCancelConfirm(false)}
+              >
+                <Text style={styles.keepBtnText}>
+                  {selectedItem?.type === 'RIDE' ? 'Keep Ride' : 'Keep Booking'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.confirmCancelBtn, isCancelling && styles.modalBtnDisabled]}
+                disabled={isCancelling}
+                onPress={handleConfirmCancelBooking}
+              >
+                {isCancelling ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.confirmCancelBtnText}>Confirm Cancellation</Text>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -970,5 +1172,170 @@ const styles = StyleSheet.create({
   modalSecondaryBtnText: {
     ...theme.typography.captionBold,
     color: theme.colors.textMuted,
+  },
+  modalCancelBtn: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingVertical: 12,
+    borderRadius: theme.borderRadius.md,
+    alignItems: 'center',
+  },
+  modalCancelBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#B91C1C',
+  },
+  modalBtnDisabled: {
+    opacity: 0.6,
+  },
+  cancelledInfoBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: theme.borderRadius.md,
+    padding: 12,
+    marginBottom: theme.spacing.md,
+    gap: 4,
+  },
+  cancelledInfoTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#991B1B',
+  },
+  cancelledInfoText: {
+    fontSize: 12,
+    color: '#7F1D1D',
+  },
+  cancelledPaymentNote: {
+    fontSize: 12,
+    color: '#92400E',
+    marginTop: 4,
+  },
+  cancelSuccessBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: theme.borderRadius.md,
+    padding: 10,
+    marginBottom: theme.spacing.sm,
+  },
+  cancelSuccessText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#166534',
+  },
+  cancelErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: theme.borderRadius.md,
+    padding: 10,
+    marginBottom: theme.spacing.sm,
+  },
+  cancelErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#B91C1C',
+  },
+  confirmOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  confirmCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.borderRadius.lg,
+    padding: 20,
+    gap: 12,
+  },
+  confirmTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: theme.colors.text,
+  },
+  confirmMessage: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: theme.colors.textMuted,
+  },
+  confirmNotice: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#92400E',
+    backgroundColor: '#FFFBEB',
+    padding: 10,
+    borderRadius: theme.borderRadius.sm,
+  },
+  reasonChipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  reasonChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
+  },
+  reasonChipActive: {
+    borderColor: theme.colors.primaryDark,
+    backgroundColor: '#FEF3C7',
+  },
+  reasonChipText: {
+    fontSize: 12,
+    color: theme.colors.textMuted,
+    fontWeight: '600',
+  },
+  reasonChipTextActive: {
+    color: theme.colors.primaryDark,
+  },
+  confirmErrorText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#B91C1C',
+  },
+  confirmActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 6,
+  },
+  keepBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+  },
+  keepBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: theme.colors.text,
+  },
+  confirmCancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: '#DC2626',
+    alignItems: 'center',
+  },
+  confirmCancelBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });
