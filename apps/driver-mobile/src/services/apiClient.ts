@@ -25,6 +25,28 @@ const REQUEST_TIMEOUT_MS = 30000;
 
 let inFlightRefresh: Promise<boolean> | null = null;
 let onSessionExpiredCallback: (() => void) | null = null;
+const inFlightGetRequests = new Map<string, Promise<any>>();
+const rateLimitCooldownByPath = new Map<string, number>();
+
+export function clearDriverApiCaches(): void {
+  inFlightGetRequests.clear();
+  rateLimitCooldownByPath.clear();
+}
+
+function parseRetryAfterMs(headers: Headers | undefined, payload: ApiEnvelope | null): number {
+  const headerVal = headers?.get?.('Retry-After');
+  if (headerVal) {
+    const secs = Number(headerVal);
+    if (!Number.isNaN(secs) && secs > 0) {
+      return Math.min(Math.max(secs * 1000, 2_000), 120_000);
+    }
+  }
+  const detailsRetry = (payload as any)?.error?.details?.retryAfterMs;
+  if (typeof detailsRetry === 'number' && detailsRetry > 0) {
+    return Math.min(Math.max(detailsRetry, 2_000), 120_000);
+  }
+  return 15_000;
+}
 
 export function registerSessionExpiredHandler(cb: () => void): void {
   onSessionExpiredCallback = cb;
@@ -60,7 +82,7 @@ function extractErrorMessage(payload: ApiEnvelope | null, status: number): { mes
 async function performFetch<T>(
   endpoint: string,
   options: RequestInit & { skipAuth?: boolean } = {}
-): Promise<{ status: number; payload: ApiEnvelope<T> | null }> {
+): Promise<{ status: number; payload: ApiEnvelope<T> | null; headers?: Headers }> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -84,7 +106,7 @@ async function performFetch<T>(
     });
 
     const payload = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
-    return { status: response.status, payload };
+    return { status: response.status, payload, headers: response.headers };
   } catch (err: any) {
     if (err?.name === 'AbortError') {
       throw new ApiClientError('Request timed out. Check your internet connection.', 408, 'TIMEOUT');
@@ -144,30 +166,71 @@ export async function driverApiRequest<T>(
   endpoint: string,
   options: RequestInit & { skipAuth?: boolean; skipRefreshOn401?: boolean } = {}
 ): Promise<T> {
-  const { status, payload } = await performFetch<T>(endpoint, options);
+  const method = (options.method || 'GET').toUpperCase();
+  const url = buildUrl(endpoint);
+  const cooldownKey = `${method}:${url.split('?')[0]}`;
+  const cooldownUntil = rateLimitCooldownByPath.get(cooldownKey) || 0;
+  if (Date.now() < cooldownUntil) {
+    const waitSec = Math.max(1, Math.ceil((cooldownUntil - Date.now()) / 1000));
+    throw new ApiClientError(
+      `Too many requests. Please wait ${waitSec}s and try again.`,
+      429,
+      'TOO_MANY_REQUESTS'
+    );
+  }
 
-  if (status === 401 && !options.skipAuth && !options.skipRefreshOn401) {
-    const refreshed = await refreshDriverSession();
-    if (refreshed) {
-      const retry = await performFetch<T>(endpoint, options);
-      if (retry.status >= 200 && retry.status < 300 && retry.payload?.success) {
-        return retry.payload.data as T;
+  const canDedupe = method === 'GET' && !options.signal;
+  const dedupeKey = `${url}::${options.skipAuth ? 'anon' : 'auth'}`;
+  if (canDedupe) {
+    const existing = inFlightGetRequests.get(dedupeKey);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const execute = async (): Promise<T> => {
+    const { status, payload, headers } = await performFetch<T>(endpoint, options);
+
+    if (status === 429) {
+      const retryMs = parseRetryAfterMs(headers, payload);
+      rateLimitCooldownByPath.set(cooldownKey, Date.now() + retryMs);
+      const errInfo = extractErrorMessage(payload, 429);
+      throw new ApiClientError(errInfo.message, 429, 'TOO_MANY_REQUESTS');
+    }
+
+    if (status === 401 && !options.skipAuth && !options.skipRefreshOn401) {
+      const refreshed = await refreshDriverSession();
+      if (refreshed) {
+        const retry = await performFetch<T>(endpoint, options);
+        if (retry.status >= 200 && retry.status < 300 && retry.payload?.success) {
+          return retry.payload.data as T;
+        }
+        const retryErr = extractErrorMessage(retry.payload, retry.status);
+        throw new ApiClientError(retryErr.message, retry.status, retryErr.code);
       }
-      const retryErr = extractErrorMessage(retry.payload, retry.status);
-      throw new ApiClientError(retryErr.message, retry.status, retryErr.code);
+
+      await DriverTokenStorage.clearTokens();
+      if (onSessionExpiredCallback) {
+        onSessionExpiredCallback();
+      }
+      throw new ApiClientError('Your session has expired. Please sign in again.', 401, 'SESSION_EXPIRED');
     }
 
-    await DriverTokenStorage.clearTokens();
-    if (onSessionExpiredCallback) {
-      onSessionExpiredCallback();
+    if (status >= 200 && status < 300 && payload?.success) {
+      return payload.data as T;
     }
-    throw new ApiClientError('Your session has expired. Please sign in again.', 401, 'SESSION_EXPIRED');
+
+    const errInfo = extractErrorMessage(payload, status);
+    throw new ApiClientError(errInfo.message, status, errInfo.code);
+  };
+
+  if (!canDedupe) {
+    return execute();
   }
 
-  if (status >= 200 && status < 300 && payload?.success) {
-    return payload.data as T;
-  }
-
-  const errInfo = extractErrorMessage(payload, status);
-  throw new ApiClientError(errInfo.message, status, errInfo.code);
+  const promise = execute().finally(() => {
+    inFlightGetRequests.delete(dedupeKey);
+  });
+  inFlightGetRequests.set(dedupeKey, promise);
+  return promise;
 }

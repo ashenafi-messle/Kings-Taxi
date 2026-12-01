@@ -79,6 +79,15 @@ export const GONDAR_LOCATIONS: AddressLocation[] = [
   },
 ];
 
+const PREVIEW_ROUTE_CACHE_TTL_MS = 5 * 60 * 1000;
+const previewRouteCache = new Map<string, { response: ApiResponse<any>; cachedAtMs: number }>();
+const inFlightPreviewRoutes = new Map<string, Promise<ApiResponse<any>>>();
+
+export function clearPreviewRouteCache(): void {
+  previewRouteCache.clear();
+  inFlightPreviewRoutes.clear();
+}
+
 async function requestWithAuth<T>(
   endpoint: string,
   options: RequestInit = {}
@@ -415,10 +424,42 @@ export class RideService {
     if (API_CONFIG.isMockAuth) {
       return { success: true, data: null };
     }
-    return requestWithAuth<any>('/trips/route/calculate', {
+    const token = useAuthStore.getState().token;
+    if (!token) {
+      return { success: false, data: null, error: 'Authentication required to calculate route.' };
+    }
+
+    const cacheKey = `${params.startLatitude.toFixed(4)},${params.startLongitude.toFixed(4)}->${params.endLatitude.toFixed(4)},${params.endLongitude.toFixed(4)}:${params.vehicleType || 'STANDARD_SEDAN'}`;
+    const cached = previewRouteCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAtMs < PREVIEW_ROUTE_CACHE_TTL_MS) {
+      return cached.response;
+    }
+
+    const existing = inFlightPreviewRoutes.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
+    const reqPromise = requestWithAuth<any>('/trips/route/calculate', {
       method: 'POST',
       body: JSON.stringify(params),
-    });
+    })
+      .then((res) => {
+        if (res.success && res.data) {
+          previewRouteCache.set(cacheKey, { response: res, cachedAtMs: Date.now() });
+          if (previewRouteCache.size > 50) {
+            const firstKey = previewRouteCache.keys().next().value;
+            if (firstKey) previewRouteCache.delete(firstKey);
+          }
+        }
+        return res;
+      })
+      .finally(() => {
+        inFlightPreviewRoutes.delete(cacheKey);
+      });
+
+    inFlightPreviewRoutes.set(cacheKey, reqPromise);
+    return reqPromise;
   }
 
   /**

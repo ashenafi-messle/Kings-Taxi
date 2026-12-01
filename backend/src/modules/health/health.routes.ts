@@ -1,8 +1,11 @@
 import { Router } from 'express';
 import { HealthController } from './health.controller';
 import { AuthController } from '../auth/auth.controller';
+import { healthRateLimiter } from '../../core/middleware/rateLimiter';
 
 export const healthRouter = Router();
+
+healthRouter.use(healthRateLimiter);
 
 // Standard health endpoints
 healthRouter.get('/health', HealthController.getHealth);

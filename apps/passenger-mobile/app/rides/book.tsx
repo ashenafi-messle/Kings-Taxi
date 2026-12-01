@@ -35,7 +35,7 @@ import { formatETB } from '../../src/utils/currency';
 
 export default function RideBookingScreen() {
   const router = useRouter();
-  const { user } = useAuthStore();
+  const { user, isAuthenticated, token } = useAuthStore();
   const {
     subcities,
     selectedSubcity,
@@ -85,56 +85,74 @@ export default function RideBookingScreen() {
     return () => backSub.remove();
   }, []);
 
-  // Subscribe to live driver availability updates for the active subcity
+  // Subscribe to live driver availability updates for the active subcity (debounced)
   useEffect(() => {
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     const disconnect = passengerRideSocket.connect({
-      onDriverAvailabilityChanged: () => {
+      onDriverAvailabilityChanged: (payload) => {
         const activeSubcityId = useRideStore.getState().selectedSubcity?.id;
-        if (activeSubcityId) {
-          useRideStore.getState().fetchDrivers(activeSubcityId);
+        if (!activeSubcityId) return;
+        if (
+          Array.isArray(payload?.subcities) &&
+          payload.subcities.length > 0 &&
+          !payload.subcities.some((s) => s.id === activeSubcityId)
+        ) {
+          return;
         }
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => {
+          useRideStore.getState().fetchDrivers(activeSubcityId, true);
+        }, 1500);
       },
     });
-    return () => disconnect();
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      disconnect();
+    };
   }, []);
 
-  // Calculate real ORS road route preview when pickup & destination change
+  // Calculate real ORS road route preview when pickup & destination change (authenticated + debounced)
   useEffect(() => {
-    if (!previewPickup || !previewDest) {
+    if (!previewPickup || !previewDest || (!isAuthenticated && !token)) {
       setPreviewRoute(null);
+      setIsLoadingRoute(false);
       return;
     }
     let active = true;
     setIsLoadingRoute(true);
-    RideService.calculatePreviewRoute({
-      startLatitude: previewPickup.coordinates.latitude,
-      startLongitude: previewPickup.coordinates.longitude,
-      endLatitude: previewDest.coordinates.latitude,
-      endLongitude: previewDest.coordinates.longitude,
-    })
-      .then((res) => {
-        if (!active) return;
-        if (res.success && res.data && Array.isArray(res.data.coordinates)) {
-          setPreviewRoute({
-            coordinates: res.data.coordinates,
-            plannedDistanceMeters: res.data.plannedDistanceMeters || 0,
-            estimatedDurationSeconds: res.data.estimatedDurationSeconds || 0,
-            estimatedFare: res.data.estimatedFareBreakdown?.totalFare,
-          });
-        } else {
-          setPreviewRoute(null);
-        }
+    const debounceTimer = setTimeout(() => {
+      RideService.calculatePreviewRoute({
+        startLatitude: previewPickup.coordinates.latitude,
+        startLongitude: previewPickup.coordinates.longitude,
+        endLatitude: previewDest.coordinates.latitude,
+        endLongitude: previewDest.coordinates.longitude,
       })
-      .catch(() => {
-        if (active) setPreviewRoute(null);
-      })
-      .finally(() => {
-        if (active) setIsLoadingRoute(false);
-      });
+        .then((res) => {
+          if (!active) return;
+          if (res.success && res.data && Array.isArray(res.data.coordinates)) {
+            setPreviewRoute({
+              coordinates: res.data.coordinates,
+              plannedDistanceMeters: res.data.plannedDistanceMeters || 0,
+              estimatedDurationSeconds: res.data.estimatedDurationSeconds || 0,
+              estimatedFare: res.data.estimatedFareBreakdown?.totalFare,
+            });
+          } else {
+            setPreviewRoute(null);
+          }
+        })
+        .catch(() => {
+          if (active) setPreviewRoute(null);
+        })
+        .finally(() => {
+          if (active) setIsLoadingRoute(false);
+        });
+    }, 350);
+
     return () => {
       active = false;
+      clearTimeout(debounceTimer);
     };
-  }, [previewPickup.id, previewDest?.id]);
+  }, [previewPickup.id, previewDest?.id, isAuthenticated, token]);
 
   const handleRequestRide = async () => {
     const ok = await requestOnDemandRide();

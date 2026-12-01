@@ -1,17 +1,15 @@
 /**
  * Kings Taxi — Network Connectivity & Automatic Switching Service
  *
- * Requirements:
- * - Detects Wi-Fi, 3G, 4G, 5G, and offline states automatically.
- * - Supports seamless handover between Wi-Fi and mobile data without manual user switching.
- * - Does not require a specific mobile carrier (supports Ethio Telecom, Safaricom, etc.).
- * - Debounces rapid network interface transitions (e.g. Wi-Fi dropping to 4G).
- * - Notifies registered listeners on connectivity transitions.
- * - Provides exponential backoff probe to verify real end-to-end internet reachability.
+ * Optimizations:
+ * - Single shared singleton instance with in-flight reachability probe deduplication.
+ * - Sensible 60s heartbeat interval with exponential backoff (up to 5m) when offline.
+ * - AppState & Web visibility-aware: pauses periodic probing when backgrounded/hidden.
+ * - HTTP 429 & 401 aware: never treats 429/401 as offline; honors Retry-After cooldowns.
  */
 
-import { Platform } from 'react-native';
-import { API_CONFIG, buildApiUrl } from '../config/api';
+import { AppState, AppStateStatus, Platform } from 'react-native';
+import { buildApiUrl } from '../config/api';
 
 export type NetworkType = 'wifi' | 'cellular_3g' | 'cellular_4g' | 'cellular_5g' | 'none' | 'unknown';
 
@@ -26,6 +24,25 @@ export interface NetworkState {
 
 export type NetworkListener = (state: NetworkState) => void;
 
+const BASE_PROBE_INTERVAL_MS = 60_000;
+const MAX_BACKOFF_INTERVAL_MS = 300_000;
+const MIN_FOREGROUND_REPROBE_GAP_MS = 15_000;
+const DEFAULT_429_COOLDOWN_MS = 60_000;
+
+function parseRetryAfterMs(headerValue: string | null): number {
+  if (!headerValue) return DEFAULT_429_COOLDOWN_MS;
+  const seconds = Number(headerValue);
+  if (!Number.isNaN(seconds) && seconds > 0) {
+    return Math.min(Math.max(seconds * 1000, 5_000), MAX_BACKOFF_INTERVAL_MS);
+  }
+  const dateMs = Date.parse(headerValue);
+  if (!Number.isNaN(dateMs)) {
+    const diff = dateMs - Date.now();
+    if (diff > 0) return Math.min(Math.max(diff, 5_000), MAX_BACKOFF_INTERVAL_MS);
+  }
+  return DEFAULT_429_COOLDOWN_MS;
+}
+
 class NetworkService {
   private static instance: NetworkService;
 
@@ -39,9 +56,14 @@ class NetworkService {
 
   private listeners: Set<NetworkListener> = new Set();
   private isMonitoring: boolean = false;
-  private probeInterval: any = null;
+  private probeTimer: ReturnType<typeof setTimeout> | null = null;
   private consecutiveFailures: number = 0;
-  private debounceTimer: any = null;
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightProbe: Promise<boolean> | null = null;
+  private lastProbeAtMs: number = 0;
+  private rateLimitCooldownUntil: number = 0;
+  private isAppActive: boolean = true;
+  private appStateSubscription: { remove: () => void } | null = null;
 
   private constructor() {
     this.initNetworkMonitoring();
@@ -54,19 +76,21 @@ class NetworkService {
     return NetworkService.instance;
   }
 
-  /**
-   * Initializes network monitoring across Android, iOS, and Web
-   */
   private initNetworkMonitoring() {
     if (this.isMonitoring) return;
     this.isMonitoring = true;
 
-    // Web browser environment
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       window.addEventListener('online', () => this.handleSystemConnectivityChange(true));
       window.addEventListener('offline', () => this.handleSystemConnectivityChange(false));
 
-      // Network Information API if available in Chromium
+      if (typeof document !== 'undefined') {
+        this.isAppActive = !document.hidden;
+        document.addEventListener('visibilitychange', () => {
+          this.handleAppActiveChange(!document.hidden);
+        });
+      }
+
       const nav: any = navigator;
       if (nav.connection) {
         nav.connection.addEventListener('change', () => {
@@ -76,13 +100,40 @@ class NetworkService {
       }
     }
 
-    // Periodic reachability probe (heartbeat)
-    this.startReachabilityProbe();
+    if (typeof AppState?.addEventListener === 'function') {
+      this.isAppActive = AppState.currentState ? AppState.currentState === 'active' : true;
+      this.appStateSubscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+        this.handleAppActiveChange(nextState === 'active');
+      });
+    }
+
+    this.scheduleNextProbe(5_000);
+  }
+
+  private handleAppActiveChange(active: boolean) {
+    const wasActive = this.isAppActive;
+    this.isAppActive = active;
+    if (!active) {
+      if (this.probeTimer) {
+        clearTimeout(this.probeTimer);
+        this.probeTimer = null;
+      }
+      return;
+    }
+
+    if (!wasActive && active) {
+      const now = Date.now();
+      if (now >= this.rateLimitCooldownUntil && now - this.lastProbeAtMs >= MIN_FOREGROUND_REPROBE_GAP_MS) {
+        this.runProbeAndSchedule();
+      } else {
+        this.scheduleNextProbe();
+      }
+    }
   }
 
   private updateFromNavigatorConnection(conn: any) {
-    const effectiveType = conn.effectiveType; // '4g', '3g', '2g', 'slow-2g'
-    const type = conn.type; // 'wifi', 'cellular', 'ethernet'
+    const effectiveType = conn.effectiveType;
+    const type = conn.type;
 
     let netType: NetworkType = 'wifi';
     if (type === 'cellular') {
@@ -93,13 +144,16 @@ class NetworkService {
       netType = 'wifi';
     }
 
-    const isWebOnline = typeof navigator !== 'undefined' && 'onLine' in navigator ? (navigator as any).onLine !== false : true;
+    const isWebOnline =
+      typeof navigator !== 'undefined' && 'onLine' in navigator
+        ? (navigator as any).onLine !== false
+        : true;
 
     this.updateState({
       isConnected: isWebOnline,
       isInternetReachable: isWebOnline,
       networkType: netType,
-      displayName: this.formatDisplayName(netType, true),
+      displayName: this.formatDisplayName(netType, isWebOnline),
       lastChangedAt: Date.now(),
     });
   }
@@ -109,7 +163,6 @@ class NetworkService {
       clearTimeout(this.debounceTimer);
     }
 
-    // Debounce by 400ms to allow cellular/Wi-Fi handover to stabilize
     this.debounceTimer = setTimeout(() => {
       if (!isOnline) {
         this.updateState({
@@ -120,9 +173,9 @@ class NetworkService {
           lastChangedAt: Date.now(),
         });
       } else {
-        // Probe to verify real connectivity
         this.checkReachability().then((reachable) => {
-          const type: NetworkType = this.currentState.networkType === 'none' ? 'wifi' : this.currentState.networkType;
+          const type: NetworkType =
+            this.currentState.networkType === 'none' ? 'wifi' : this.currentState.networkType;
           this.updateState({
             isConnected: true,
             isInternetReachable: reachable,
@@ -136,78 +189,110 @@ class NetworkService {
   }
 
   /**
-   * Fast reachability ping against Kings Taxi backend or DNS fallback
+   * Deduplicated reachability probe against /health/live.
+   * Honors 429 Retry-After cooldowns and never treats 401/429 as offline.
    */
   public async checkReachability(): Promise<boolean> {
-    try {
+    const now = Date.now();
+    if (now < this.rateLimitCooldownUntil) {
+      return this.currentState.isInternetReachable;
+    }
+
+    if (this.inFlightProbe) {
+      return this.inFlightProbe;
+    }
+
+    this.inFlightProbe = (async () => {
+      this.lastProbeAtMs = Date.now();
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 3500);
 
-      // Probe health endpoint or root
-      const probeUrl = buildApiUrl('/health/live');
-      const res = await fetch(probeUrl, {
-        method: 'GET',
-        signal: controller.signal,
-      }).catch(async () => {
-        // Fallback probe
-        return await fetch(buildApiUrl('/health'), {
+      try {
+        const probeUrl = buildApiUrl('/health/live');
+        const res = await fetch(probeUrl, {
           method: 'GET',
           signal: controller.signal,
         });
-      });
 
-      clearTimeout(timeoutId);
-      const ok = res.status < 500;
-      if (ok) {
-        this.consecutiveFailures = 0;
-      } else {
+        clearTimeout(timeoutId);
+
+        if (res.status === 429) {
+          const cooldownMs = parseRetryAfterMs(res.headers?.get?.('Retry-After') ?? null);
+          this.rateLimitCooldownUntil = Date.now() + cooldownMs;
+          this.consecutiveFailures = 0;
+          return true;
+        }
+
+        const ok = res.status < 500;
+        if (ok) {
+          this.consecutiveFailures = 0;
+        } else {
+          this.consecutiveFailures++;
+        }
+        return ok;
+      } catch {
+        clearTimeout(timeoutId);
         this.consecutiveFailures++;
+        return false;
+      } finally {
+        this.inFlightProbe = null;
       }
-      return ok;
-    } catch {
-      this.consecutiveFailures++;
-      return false;
+    })();
+
+    return this.inFlightProbe;
+  }
+
+  private getNextProbeDelayMs(): number {
+    const now = Date.now();
+    if (now < this.rateLimitCooldownUntil) {
+      return Math.max(this.rateLimitCooldownUntil - now, BASE_PROBE_INTERVAL_MS);
     }
+    if (this.consecutiveFailures === 0) {
+      return BASE_PROBE_INTERVAL_MS;
+    }
+    return Math.min(
+      BASE_PROBE_INTERVAL_MS * Math.pow(2, Math.min(this.consecutiveFailures, 3)),
+      MAX_BACKOFF_INTERVAL_MS
+    );
   }
 
-  /**
-   * Starts non-blocking periodic probe with backoff
-   */
-  private startReachabilityProbe() {
-    if (this.probeInterval) clearInterval(this.probeInterval);
+  private scheduleNextProbe(overrideDelayMs?: number) {
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = null;
+    }
+    if (!this.isAppActive) return;
 
-    // Initial check
-    this.checkReachability().then((reachable) => {
-      if (!reachable && this.consecutiveFailures > 2) {
-        this.updateState({
-          isInternetReachable: false,
-          displayName: 'Limited Connectivity',
-          lastChangedAt: Date.now(),
-        });
-      }
-    });
-
-    // Heartbeat every 8s (expands to 20s if consecutively failing to save battery)
-    this.probeInterval = setInterval(async () => {
-      const wasReachable = this.currentState.isInternetReachable;
-      const reachable = await this.checkReachability();
-
-      if (wasReachable !== reachable) {
-        const netType = reachable ? (this.currentState.networkType === 'none' ? 'wifi' : this.currentState.networkType) : 'none';
-        this.updateState({
-          isConnected: reachable,
-          isInternetReachable: reachable,
-          networkType: netType,
-          displayName: this.formatDisplayName(netType, reachable),
-          lastChangedAt: Date.now(),
-        });
-      }
-    }, 8000);
+    const delayMs = overrideDelayMs ?? this.getNextProbeDelayMs();
+    this.probeTimer = setTimeout(() => {
+      this.runProbeAndSchedule();
+    }, delayMs);
   }
 
-  /**
-   * Update internal state and broadcast to listeners if changed
-   */
+  private async runProbeAndSchedule() {
+    if (!this.isAppActive) return;
+
+    const wasReachable = this.currentState.isInternetReachable;
+    const reachable = await this.checkReachability();
+
+    if (wasReachable !== reachable) {
+      const netType = reachable
+        ? this.currentState.networkType === 'none'
+          ? 'wifi'
+          : this.currentState.networkType
+        : 'none';
+      this.updateState({
+        isConnected: reachable,
+        isInternetReachable: reachable,
+        networkType: netType,
+        displayName: this.formatDisplayName(netType, reachable),
+        lastChangedAt: Date.now(),
+      });
+    }
+
+    this.scheduleNextProbe();
+  }
+
   private updateState(partial: Partial<NetworkState>) {
     const prevState = { ...this.currentState };
     this.currentState = { ...this.currentState, ...partial };
@@ -248,8 +333,6 @@ class NetworkService {
     }
   }
 
-  // --- Public API ---
-
   public getNetworkState(): NetworkState {
     return { ...this.currentState };
   }
@@ -264,16 +347,26 @@ class NetworkService {
 
   public addListener(listener: NetworkListener): () => void {
     this.listeners.add(listener);
-    // Emit immediate current state
     listener({ ...this.currentState });
     return () => {
       this.listeners.delete(listener);
     };
   }
 
-  /**
-   * Simulation helper: Allows acceptance tests and UI demo to force Wi-Fi, 4G, or offline
-   */
+  public stopMonitoring() {
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = null;
+    }
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    this.appStateSubscription?.remove();
+    this.appStateSubscription = null;
+    this.isMonitoring = false;
+  }
+
   public simulateNetworkState(type: NetworkType, reachable: boolean = true) {
     const isConnected = type !== 'none' && reachable;
     this.updateState({
@@ -287,4 +380,3 @@ class NetworkService {
 }
 
 export const networkService = NetworkService.getInstance();
-

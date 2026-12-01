@@ -1,12 +1,10 @@
 import { Router } from 'express';
 import { authenticateDriver } from '../../core/middleware/auth.middleware';
-import { globalRateLimiter } from '../../core/middleware/rateLimiter';
 import { driverEarningsController } from './driverEarnings.controller';
 
 export const driverEarningsRouter = Router();
 
 driverEarningsRouter.use(authenticateDriver);
-driverEarningsRouter.use(globalRateLimiter);
 
 /**
  * @openapi

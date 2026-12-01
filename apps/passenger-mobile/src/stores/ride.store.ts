@@ -76,8 +76,10 @@ interface RideState {
 
   // Real Subcity & Driver Discovery State
   subcities: SubcityInfo[];
+  subcitiesFetchedAtMs: number;
   selectedSubcity: SubcityInfo | null;
   availableDrivers: PublicDriverInfo[];
+  driversCacheBySubcity: Record<string, { drivers: PublicDriverInfo[]; fetchedAtMs: number }>;
   selectedDriver: PublicDriverInfo | null;
   approvedDriver: PublicDriverInfo | DriverInfo | null;
   passengerPhone: string;
@@ -107,9 +109,9 @@ interface RideState {
   setPickup: (location: AddressLocation) => void;
   setDestination: (location: AddressLocation | null) => void;
   selectCategory: (category: VehicleCategory) => void;
-  fetchSubcities: () => Promise<void>;
+  fetchSubcities: (force?: boolean) => Promise<void>;
   selectSubcity: (subcity: SubcityInfo) => void;
-  fetchDrivers: (subcityId?: string) => Promise<void>;
+  fetchDrivers: (subcityId?: string, force?: boolean) => Promise<void>;
   selectDriver: (driver: PublicDriverInfo | null) => void;
   setPassengerPhone: (phone: string) => void;
   setAdditionalInstructions: (instructions: string) => void;
@@ -155,8 +157,10 @@ export const useRideStore = create<RideState>((set, get) => ({
   lastCompletedRide: null,
   isSearchingDriver: false,
   subcities: [],
+  subcitiesFetchedAtMs: 0,
   selectedSubcity: null,
   availableDrivers: [],
+  driversCacheBySubcity: {},
   selectedDriver: null,
   approvedDriver: null,
   passengerPhone: '',
@@ -232,18 +236,27 @@ export const useRideStore = create<RideState>((set, get) => ({
     set({ additionalInstructions: instructions });
   },
 
-  fetchSubcities: async () => {
+  fetchSubcities: async (force = false) => {
+    const { subcities, subcitiesFetchedAtMs, isLoadingSubcities } = get();
+    if (isLoadingSubcities) return;
+    if (!force && subcities.length > 0 && Date.now() - subcitiesFetchedAtMs < 10 * 60 * 1000) {
+      const activeSubcityId = get().selectedSubcity?.id || subcities[0].id;
+      await get().fetchDrivers(activeSubcityId);
+      return;
+    }
+
     set({ isLoadingSubcities: true, bookingError: null });
     try {
       const res = await RideService.getSubcities();
       if (res.success && res.data && res.data.length > 0) {
         set({
           subcities: res.data,
+          subcitiesFetchedAtMs: Date.now(),
           selectedSubcity: get().selectedSubcity || res.data[0],
           isLoadingSubcities: false,
         });
         // Auto-fetch drivers for the active subcity
-        await get().fetchDrivers(get().selectedSubcity?.id || res.data[0].id);
+        await get().fetchDrivers(get().selectedSubcity?.id || res.data[0].id, force);
       } else {
         set({ isLoadingSubcities: false });
       }
@@ -253,18 +266,44 @@ export const useRideStore = create<RideState>((set, get) => ({
   },
 
   selectSubcity: (subcity: SubcityInfo) => {
+    if (get().selectedSubcity?.id === subcity.id && get().availableDrivers.length > 0) {
+      return;
+    }
     set({ selectedSubcity: subcity, selectedDriver: null });
     get().fetchDrivers(subcity.id);
   },
 
-  fetchDrivers: async (subcityId?: string) => {
+  fetchDrivers: async (subcityId?: string, force = false) => {
+    const cacheKey = subcityId || '__all__';
+    const cached = get().driversCacheBySubcity[cacheKey];
+    if (!force && cached && Date.now() - cached.fetchedAtMs < 20_000) {
+      const prevSelected = get().selectedDriver;
+      const stillAvailable = prevSelected
+        ? cached.drivers.find((d) => d.id === prevSelected.id) || null
+        : null;
+      set({
+        availableDrivers: cached.drivers,
+        selectedDriver: stillAvailable || (cached.drivers.length > 0 ? cached.drivers[0] : null),
+        isLoadingDrivers: false,
+      });
+      return;
+    }
+
     set({ isLoadingDrivers: true });
     try {
       const res = await RideService.getAvailableDrivers(subcityId);
       if (res.success && res.data) {
+        const prevSelected = get().selectedDriver;
+        const stillAvailable = prevSelected
+          ? res.data.find((d) => d.id === prevSelected.id) || null
+          : null;
         set({
           availableDrivers: res.data,
-          selectedDriver: res.data.length > 0 ? res.data[0] : null,
+          selectedDriver: stillAvailable || (res.data.length > 0 ? res.data[0] : null),
+          driversCacheBySubcity: {
+            ...get().driversCacheBySubcity,
+            [cacheKey]: { drivers: res.data, fetchedAtMs: Date.now() },
+          },
           isLoadingDrivers: false,
         });
       } else {

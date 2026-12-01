@@ -43,14 +43,13 @@ import {
   PrimaryButton,
   SecondaryButton,
   ConfirmationModal,
-  VehicleCard,
 } from '../../src/components';
 import { useRideStore, useAuthStore } from '../../src/stores';
 import { GONDAR_LOCATIONS, networkService, NetworkState, offlineGpsQueueService } from '../../src/services';
 import { passengerRideSocket } from '../../src/services/passengerRideSocket';
 import { formatETB } from '../../src/utils/currency';
 import { useTranslation } from '../../src/i18n';
-import { AddressLocation, VehicleCategory, VehicleOption } from '../../src/types';
+import { AddressLocation } from '../../src/types';
 
 export default function ActiveRideScreen() {
   const router = useRouter();
@@ -63,8 +62,6 @@ export default function ActiveRideScreen() {
     tripTrail,
     plannedRoute,
     destinationRevision,
-    availableVehicles,
-    selectedCategory,
     journeyDistanceMeters,
     journeyDurationSeconds,
     finalFareBreakdown,
@@ -72,7 +69,6 @@ export default function ActiveRideScreen() {
     syncRideState,
     fetchTripRoute,
     requestDestinationChange,
-    selectVehicleForApprovedRide,
     cancelRide,
     resetRide,
   } = useRideStore();
@@ -82,7 +78,6 @@ export default function ActiveRideScreen() {
   const [selectedNewDest, setSelectedNewDest] = useState<AddressLocation | null>(null);
   const [isSubmittingRevision, setIsSubmittingRevision] = useState(false);
   const [revisionFeedback, setRevisionFeedback] = useState<string | null>(null);
-  const [tempSelectedCategory, setTempSelectedCategory] = useState<VehicleCategory>(selectedCategory || 'comfort');
   const [networkState, setNetworkState] = useState<NetworkState>(networkService.getNetworkState());
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(0);
 
@@ -168,19 +163,24 @@ export default function ActiveRideScreen() {
       },
     });
 
+    let lastForegroundSyncMs = Date.now();
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
+        const now = Date.now();
         if (passengerRideSocket.isConnected()) {
           passengerRideSocket.joinRideRoom(rideId);
           passengerRideSocket.requestTripSync(rideId);
         }
-        syncRideState(rideId);
+        if (now - lastForegroundSyncMs >= 3000) {
+          lastForegroundSyncMs = now;
+          syncRideState(rideId);
+        }
       }
     });
 
-    // Controlled fallback polling (every 15s, or immediately if socket is disconnected)
+    // Controlled fallback polling (every 15s only while app is active and socket is disconnected)
     const interval = setInterval(() => {
-      if (!passengerRideSocket.isConnected()) {
+      if (AppState.currentState === 'active' && !passengerRideSocket.isConnected()) {
         syncRideState(rideId);
       }
     }, 15000);
@@ -251,11 +251,6 @@ export default function ActiveRideScreen() {
 
   const { driver, status, pickup, destination, passengerContactPhone, subcityName } = currentRide;
 
-  // Handle vehicle confirmation after driver approval
-  const handleConfirmVehicleSelection = async () => {
-    await selectVehicleForApprovedRide(tempSelectedCategory);
-  };
-
   const handleConfirmCancel = async () => {
     setShowCancelModal(false);
     await cancelRide('Passenger cancelled via app');
@@ -308,10 +303,12 @@ export default function ActiveRideScreen() {
 
   const isGpsInterrupted = activeTracking?.trackingQuality === 'INTERRUPTED';
 
+  const effectiveCategory = currentRide.vehicleCategory || 'comfort';
+
   // Authoritative backend fare breakdown (fallback to category estimate only if pre-completion)
-  const baseRate = tempSelectedCategory === 'vip' ? 200 : tempSelectedCategory === 'comfort' ? 150 : 100;
-  const kmRate = tempSelectedCategory === 'vip' ? 45 : tempSelectedCategory === 'comfort' ? 35 : 25;
-  const minRate = tempSelectedCategory === 'vip' ? 4 : tempSelectedCategory === 'comfort' ? 3 : 2;
+  const baseRate = effectiveCategory === 'vip' ? 200 : effectiveCategory === 'comfort' ? 150 : 100;
+  const kmRate = effectiveCategory === 'vip' ? 45 : effectiveCategory === 'comfort' ? 35 : 25;
+  const minRate = effectiveCategory === 'vip' ? 4 : effectiveCategory === 'comfort' ? 3 : 2;
 
   const currentDistanceKmNum = Number(liveDistanceKm) || 0;
   const currentElapsedMinsNum = getElapsedMinutes();
@@ -328,7 +325,7 @@ export default function ActiveRideScreen() {
       pathname: '/payments/checkout',
       params: {
         amount: calculatedFare,
-        description: `Kings Taxi Ride (${tempSelectedCategory.toUpperCase()}) • Ref: ${currentRide.bookingReference || currentRide.id}`,
+        description: `Kings Taxi Ride (${effectiveCategory.toUpperCase()}) • Ref: ${currentRide.bookingReference || currentRide.id}`,
         serviceCategory: 'ride',
       },
     });
@@ -473,86 +470,10 @@ export default function ActiveRideScreen() {
         )}
 
         {/* =========================================================================
-            STAGE 2: DRIVER APPROVED -> VEHICLE SELECTION
+            STAGE 2, 3 & 4: DRIVER APPROVED, ARRIVING, ARRIVED, OR JOURNEY IN PROGRESS
            ========================================================================= */}
-        {status === 'DRIVER_APPROVED' && (
-          <View style={styles.approvedCard}>
-            <View style={styles.approvedBanner}>
-              <CheckCircle size={20} color="#15803D" />
-              <Text style={styles.approvedBannerText}>Driver Approved Your Request!</Text>
-            </View>
-
-            {/* Driver Profile Card */}
-            {driver && (
-              <View style={styles.driverProfileBox}>
-                <Image source={{ uri: driver.photoUrl }} style={styles.driverAvatarLarge} />
-                <View style={styles.driverProfileMeta}>
-                  <Text style={styles.driverNameLarge}>{driver.name}</Text>
-                  <View style={styles.driverStatsRow}>
-                    <Star size={14} color="#F59E0B" fill="#F59E0B" />
-                    <Text style={styles.driverRatingLarge}>{driver.rating.toFixed(1)}</Text>
-                    <Text style={styles.driverDotDivider}>•</Text>
-                    <Text style={styles.driverTripsLarge}>{driver.totalTrips} completed trips</Text>
-                  </View>
-                  <Text style={styles.driverVehicleModel}>
-                    {driver.vehicleColor} {driver.vehicleMake} {driver.vehicleModel}
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            {/* Post-Approval Vehicle Category Selection */}
-            <View style={styles.vehicleSelectHeader}>
-              <Car size={18} color={theme.colors.primaryDark} />
-              <Text style={styles.vehicleSelectTitle}>Select Your Vehicle for this Trip:</Text>
-            </View>
-            <Text style={styles.vehicleSelectSubtitle}>
-              Choose your preferred vehicle tier. Metered fare will be calculated according to these rates.
-            </Text>
-
-            <View style={styles.vehiclesList}>
-              {availableVehicles.map((vehicle: VehicleOption) => {
-                const isSelected = tempSelectedCategory === vehicle.id;
-                return (
-                  <TouchableOpacity
-                    key={vehicle.id}
-                    style={[styles.vehicleOptionCard, isSelected && styles.vehicleOptionCardSelected]}
-                    onPress={() => setTempSelectedCategory(vehicle.id)}
-                    activeOpacity={0.85}
-                  >
-                    <View style={styles.vehicleOptionLeft}>
-                      <View style={[styles.vehicleIconCircle, isSelected && styles.vehicleIconCircleSelected]}>
-                        <Car size={22} color={isSelected ? theme.colors.primaryDark : theme.colors.textMuted} />
-                      </View>
-                      <View>
-                        <Text style={styles.vehicleOptionName}>{vehicle.name}</Text>
-                        <Text style={styles.vehicleOptionDesc}>{vehicle.description}</Text>
-                        <Text style={styles.vehicleOptionRates}>
-                          Base: ETB {vehicle.baseFare} • ETB {vehicle.ratePerKm}/km • ETB {vehicle.ratePerMin}/min
-                        </Text>
-                      </View>
-                    </View>
-                    <View style={[styles.radioCircle, isSelected && styles.radioCircleSelected]}>
-                      {isSelected && <View style={styles.radioInnerDot} />}
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            <PrimaryButton
-              title="Confirm Vehicle Selection"
-              onPress={handleConfirmVehicleSelection}
-              icon={<ChevronRight size={18} color="#FFFFFF" />}
-              style={styles.confirmVehicleBtn}
-            />
-          </View>
-        )}
-
-        {/* =========================================================================
-            STAGE 3 & 4: DRIVER ARRIVING, ARRIVED, OR JOURNEY IN PROGRESS
-           ========================================================================= */}
-        {(status === 'DRIVER_ARRIVING' ||
+        {(status === 'DRIVER_APPROVED' ||
+          status === 'DRIVER_ARRIVING' ||
           status === 'VEHICLE_SELECTED' ||
           status === 'DRIVER_ARRIVED' ||
           status === 'TRIP_STARTED') && (
@@ -591,7 +512,9 @@ export default function ActiveRideScreen() {
                           ? 'Driver Arrived at Pickup!'
                           : status === 'TRIP_STARTED'
                             ? 'Journey in Progress • Live GPS'
-                            : 'Driver is Heading to You'}
+                            : status === 'DRIVER_APPROVED'
+                              ? 'Driver Approved • Heading to Pickup'
+                              : 'Driver is Heading to You'}
                       </Text>
                       <Text style={styles.arrivalStatusSubtitle}>
                         {status === 'DRIVER_ARRIVED'
@@ -705,7 +628,7 @@ export default function ActiveRideScreen() {
             {/* Dynamic Metered Fare Breakdown */}
             <View style={styles.fareSummaryCard}>
               <View style={styles.fareHeaderRow}>
-                <Text style={styles.fareCategoryLabel}>Category: {tempSelectedCategory.toUpperCase()}</Text>
+                <Text style={styles.fareCategoryLabel}>Category: {effectiveCategory.toUpperCase()}</Text>
                 <Text style={styles.fareTotalTop}>{formatETB(calculatedFare)}</Text>
               </View>
               <View style={styles.fareDivider} />
