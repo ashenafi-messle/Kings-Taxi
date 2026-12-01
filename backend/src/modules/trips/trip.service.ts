@@ -760,20 +760,26 @@ export class TripService {
     driverId: string,
     finalLocation?: { latitude: number; longitude: number; accuracy?: number }
   ) {
-    if (finalLocation && isValidCoordinate(finalLocation.latitude, finalLocation.longitude)) {
-      try {
-        await this.ingestLocationSamples(rideId, driverId, [
-          {
-            latitude: finalLocation.latitude,
-            longitude: finalLocation.longitude,
-            accuracy: finalLocation.accuracy ?? 10,
-            deviceTimestamp: new Date().toISOString(),
-          },
-        ]);
-      } catch {
-        // Non-fatal if session is already completing or sample is noisy
+    let stage = 'GPS_VALIDATION';
+    try {
+      if (finalLocation && isValidCoordinate(finalLocation.latitude, finalLocation.longitude)) {
+        logger.info({ stage, rideId, driverId }, '[TRIP_COMPLETION] GPS_VALIDATION');
+        try {
+          await this.ingestLocationSamples(rideId, driverId, [
+            {
+              latitude: finalLocation.latitude,
+              longitude: finalLocation.longitude,
+              accuracy: finalLocation.accuracy ?? 10,
+              deviceTimestamp: new Date().toISOString(),
+            },
+          ]);
+        } catch {
+          // Non-fatal if session is already completing or sample is noisy
+        }
       }
-    }
+
+      stage = 'TRIP_LOOKUP';
+      logger.info({ stage, rideId, driverId }, '[TRIP_COMPLETION] TRIP_LOOKUP');
 
     const [booking, driver] = await Promise.all([
       prisma.booking.findUnique({
@@ -809,6 +815,9 @@ export class TripService {
     if (booking.driverId !== driverId) {
       throw new Error('UNAUTHORIZED_DRIVER: You are not assigned to this ride');
     }
+
+    stage = 'STATUS_VALIDATION';
+    logger.info({ stage, rideId, driverId, bookingStatus: booking.bookingStatus }, '[TRIP_COMPLETION] STATUS_VALIDATION');
 
     if (booking.bookingStatus === BookingStatus.TRIP_COMPLETED) {
       // Idempotent retry: return the exact same completion contract without duplicating records
@@ -885,7 +894,9 @@ export class TripService {
       }
       : await fareService.getActiveFareConfig(booking.vehicle?.vehicleType || VehicleType.STANDARD_SEDAN);
 
+    stage = 'FARE_CALCULATION';
     const fareBreakdown = fareService.computeFare(snapshotRates, finalDistanceMeters, durationSeconds);
+    logger.info({ stage, rideId, driverId, totalFare: fareBreakdown.totalFare, finalDistanceMeters, durationSeconds }, '[TRIP_COMPLETION] FARE_CALCULATION');
 
     const endLat =
       finalLocation && isValidCoordinate(finalLocation.latitude, finalLocation.longitude)
@@ -896,7 +907,11 @@ export class TripService {
         ? finalLocation.longitude
         : session?.lastLongitude ?? booking.trip?.startLongitude ?? booking.pickupLongitude ?? null;
 
+    stage = 'TRANSACTION_START';
+    logger.info({ stage, rideId, driverId }, '[TRIP_COMPLETION] TRANSACTION_START');
+
     const result = await prisma.$transaction(async (tx) => {
+      stage = 'TRIP_UPDATE';
       // 1. Finalize Tracking Session (self-healing upsert if session was missing)
       await tx.tripTrackingSession.upsert({
         where: { bookingId: booking.id },
@@ -988,6 +1003,7 @@ export class TripService {
         },
       });
 
+      stage = 'FINANCIAL_RECORDS';
       // 3b. Record idempotent driver earning ledger entry
       const ledgerEntry = await driverEarningsService.recordTripCompletionEarning({
         tx,
@@ -1054,6 +1070,9 @@ export class TripService {
       };
     });
 
+    stage = 'TRANSACTION_COMMITTED';
+    logger.info({ stage, rideId, driverId, earningLedgerId: result.earningLedgerId }, '[TRIP_COMPLETION] TRANSACTION_COMMITTED');
+
     const completedPayload = {
       rideId: booking.id,
       tripId: result.tripId,
@@ -1078,6 +1097,7 @@ export class TripService {
       endLocation: result.endLocation,
     };
 
+    stage = 'SOCKET_EMISSION';
     emitToPassenger(booking.passengerId, 'trip:completed', completedPayload);
     emitToDriver(driverId, 'trip:completed', completedPayload);
     emitToRide(booking.id, 'trip:completed', completedPayload);
@@ -1113,6 +1133,20 @@ export class TripService {
     });
 
     return result;
+    } catch (err: any) {
+      logger.error(
+        {
+          stage,
+          rideId,
+          driverId,
+          errorName: err?.name,
+          prismaCode: err?.code,
+          err,
+        },
+        '[TRIP_COMPLETION] SERVICE_ERROR'
+      );
+      throw err;
+    }
   }
 
   /**

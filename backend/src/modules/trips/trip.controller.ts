@@ -180,38 +180,45 @@ export class TripController {
    * POST /api/v1/trips/:rideId/complete
    */
   async completeJourney(req: Request, res: Response): Promise<void> {
-    try {
-      const driverId = req.user?.sub;
-      const { rideId } = req.params;
+    const requestId = (req.headers['x-request-id'] as string) || (res.locals?.requestId as string) || 'unknown';
+    const driverId = req.user?.sub;
+    const { rideId } = req.params;
 
+    logger.info({ stage: 'REQUEST_RECEIVED', requestId, rideId, driverId }, '[TRIP_COMPLETION] REQUEST_RECEIVED');
+
+    try {
       if (!driverId) {
+        logger.warn({ stage: 'AUTH_VALIDATION', requestId, rideId }, '[TRIP_COMPLETION] AUTH_VALIDATION failed');
         ApiResponse.unauthorized(res, 'Driver authentication required');
         return;
       }
 
       const { latitude, longitude, accuracy } = req.body || {};
       const finalLocation =
-        latitude !== undefined && longitude !== undefined
+        latitude !== undefined && latitude !== null && longitude !== undefined && longitude !== null
           ? {
               latitude: Number(latitude),
               longitude: Number(longitude),
-              accuracy: accuracy !== undefined ? Number(accuracy) : undefined,
+              accuracy: accuracy !== undefined && accuracy !== null ? Number(accuracy) : undefined,
             }
           : undefined;
 
       const result = await tripService.completeJourney(rideId, driverId, finalLocation);
+      logger.info({ stage: 'SUCCESS', requestId, rideId, driverId }, '[TRIP_COMPLETION] SUCCESS');
       ApiResponse.success(res, result, 'Journey completed successfully. Final fare calculated.');
     } catch (err: any) {
       logger.error(
         {
           endpoint: 'POST /api/v1/trips/:rideId/complete',
-          requestId: (req.headers['x-request-id'] as string) || (res.locals?.requestId as string) || 'unknown',
-          rideId: req.params?.rideId,
-          driverId: req.user?.sub,
+          requestId,
+          rideId,
+          driverId,
+          errorName: err?.name || 'Error',
           prismaCode: err?.code || null,
           err: err?.message,
+          stack: err?.stack,
         },
-        'Failed to complete journey'
+        '[TRIP_COMPLETION] FAILED'
       );
       const msg = err?.message || '';
       if (msg.startsWith('RIDE_NOT_FOUND')) {
