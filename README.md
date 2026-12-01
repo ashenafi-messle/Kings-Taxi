@@ -143,10 +143,15 @@ npm run prisma:migrate --prefix backend
 
 ```bash
 # Start Expo development server
-npm run mobile
+npm start --workspace=passenger-mobile
 
 # Run TypeScript typecheck on mobile app
 npm run typecheck --workspace=apps/passenger-mobile
+
+# Build the Passenger app through its workspace-specific EAS configuration
+npm run build:android
+npm run build:ios
+npm run build:production
 
 # Run cross-platform compatibility audit
 node scripts/test-cross-platform-compatibility.js

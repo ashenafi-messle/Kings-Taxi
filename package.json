@@ -26,10 +26,10 @@
     "backend:lint": "npm run lint --prefix backend",
     "audit:i18n": "node scripts/audit-translations.js",
     "test:i18n": "node scripts/test-multilingual-runtime.js",
-    "build:android": "cd apps/passenger-mobile && eas build --platform android --profile preview",
+    "build:android": "npm run build:android --workspace=passenger-mobile",
     "build:driver:android": "cd apps/driver-mobile && eas build --platform android --profile preview",
-    "build:ios": "cd apps/passenger-mobile && eas build --platform ios --profile preview-ios",
-    "build:production": "cd apps/passenger-mobile && eas build --platform all --profile production",
+    "build:ios": "npm run build:ios --workspace=passenger-mobile",
+    "build:production": "npm run build:production --workspace=passenger-mobile",
     "postinstall": "node scripts/patch-expo-cli.js"
   },
   "devDependencies": {
