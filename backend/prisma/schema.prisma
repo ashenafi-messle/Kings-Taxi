@@ -496,8 +496,9 @@ model Driver {
   fullName           String                   @map("full_name") @db.VarChar(128)
   email              String?                  @unique @db.VarChar(255)
   phoneNumber        String                   @unique @map("phone_number") @db.VarChar(32)
-  passwordHash       String                   @map("password_hash") @db.VarChar(255)
-  profileImage       String?                  @map("profile_image") @db.Text
+  passwordHash         String                   @map("password_hash") @db.VarChar(255)
+  profileImage         String?                  @map("profile_image") @db.Text
+  profileImagePublicId String?                  @map("profile_image_public_id") @db.VarChar(255)
   accountStatus      AccountStatus            @default(PENDING_VERIFICATION) @map("account_status")
   verificationStatus DriverVerificationStatus @default(PENDING) @map("verification_status")
   availabilityStatus DriverAvailabilityStatus @default(OFFLINE) @map("availability_status")

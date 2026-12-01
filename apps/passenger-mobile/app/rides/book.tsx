@@ -26,7 +26,7 @@ import {
   Sparkles,
 } from 'lucide-react-native';
 import { theme } from '../../src/theme';
-import { AppHeader, InteractiveMap, PrimaryButton } from '../../src/components';
+import { AppHeader, DriverAvatar, InteractiveMap, PrimaryButton } from '../../src/components';
 import { useRideStore, useAuthStore } from '../../src/stores';
 import { passengerRideSocket } from '../../src/services/passengerRideSocket';
 import { GONDAR_LOCATIONS, RideService } from '../../src/services/ride.service';
@@ -338,13 +338,7 @@ export default function RideBookingScreen() {
                   activeOpacity={0.85}
                 >
                   <View style={styles.driverLeft}>
-                    {driver.profileImage ? (
-                      <Image source={{ uri: driver.profileImage }} style={styles.driverAvatar} />
-                    ) : (
-                      <View style={styles.driverAvatarPlaceholder}>
-                        <User size={20} color={theme.colors.primaryDark} />
-                      </View>
-                    )}
+                    <DriverAvatar uri={driver.profileImage} size={46} />
                     <View style={styles.driverMeta}>
                       <View style={styles.driverNameRow}>
                         <Text style={styles.driverFullName}>{driver.fullName}</Text>

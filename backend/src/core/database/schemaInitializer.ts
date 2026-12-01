@@ -87,7 +87,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
       'ALTER TYPE "DriverAvailabilityStatus" ADD VALUE IF NOT EXISTS \'ONLINE\';',
       'ALTER TYPE "BookingStatus" ADD VALUE IF NOT EXISTS \'REJECTED\';',
       'ALTER TYPE "BookingStatus" ADD VALUE IF NOT EXISTS \'EXPIRED\';',
-      'ALTER TABLE "drivers" ADD COLUMN IF NOT EXISTS "last_heartbeat_at" TIMESTAMPTZ(6), ADD COLUMN IF NOT EXISTS "is_socket_connected" BOOLEAN NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS "primary_subcity_id" UUID;',
+      'ALTER TABLE "drivers" ADD COLUMN IF NOT EXISTS "last_heartbeat_at" TIMESTAMPTZ(6), ADD COLUMN IF NOT EXISTS "is_socket_connected" BOOLEAN NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS "primary_subcity_id" UUID, ADD COLUMN IF NOT EXISTS "profile_image_public_id" VARCHAR(255);',
       'ALTER TABLE "bookings" ADD COLUMN IF NOT EXISTS "expires_at" TIMESTAMPTZ(6), ADD COLUMN IF NOT EXISTS "rejected_at" TIMESTAMPTZ(6), ADD COLUMN IF NOT EXISTS "rejection_reason" VARCHAR(255);',
       'CREATE INDEX IF NOT EXISTS "drivers_availability_status_verification_status_account_status_idx" ON "drivers"("availability_status", "verification_status", "account_status");',
       'CREATE INDEX IF NOT EXISTS "bookings_booking_status_expires_at_idx" ON "bookings"("booking_status", "expires_at");',

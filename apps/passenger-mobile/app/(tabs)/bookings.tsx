@@ -33,6 +33,7 @@ import { theme } from '../../src/theme';
 import {
   BookingCard,
   BookingSummaryItem,
+  DriverAvatar,
   EmptyState,
   StatusBadge,
 } from '../../src/components';
@@ -565,7 +566,7 @@ export default function BookingsScreen() {
                       </View>
                       {selectedItem.summaryDetails.driverName ? (
                         <View style={styles.detailRowItem}>
-                          <User size={16} color={theme.colors.secondary} />
+                          <DriverAvatar uri={selectedItem.summaryDetails.driverAvatar} size={32} />
                           <View style={styles.detailRowContent}>
                             <Text style={styles.detailRowLabel}>Assigned Driver</Text>
                             <Text style={styles.detailRowValue}>

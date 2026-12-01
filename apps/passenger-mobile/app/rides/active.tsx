@@ -38,6 +38,7 @@ import {
 import { theme } from '../../src/theme';
 import {
   AppHeader,
+  DriverAvatar,
   InteractiveMap,
   StatusBadge,
   PrimaryButton,
@@ -532,7 +533,7 @@ export default function ActiveRideScreen() {
                 {/* Driver & Vehicle Plate Banner */}
                 {driver && (
                   <View style={styles.driverInfoBanner}>
-                    <Image source={{ uri: driver.photoUrl }} style={styles.driverAvatarSmall} />
+                    <DriverAvatar uri={driver.photoUrl} size={46} style={styles.driverAvatarSmall} />
                     <View style={styles.driverDetailsCol}>
                       <Text style={styles.driverNameSmall}>{driver.name}</Text>
                       <Text style={styles.driverVehiclePlate}>

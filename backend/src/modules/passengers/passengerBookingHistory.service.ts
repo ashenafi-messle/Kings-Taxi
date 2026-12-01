@@ -25,6 +25,7 @@ export interface UnifiedBookingSummaryDetails {
   destinationLocation?: string;
   driverName?: string | null;
   driverPhone?: string | null;
+  driverAvatar?: string | null;
   driverRating?: number | null;
   vehicleModel?: string | null;
   plateNumber?: string | null;
@@ -409,6 +410,7 @@ export class PassengerBookingHistoryService {
                   destinationLocation: b.destinationLocation,
                   driverName: b.driver?.fullName,
                   driverPhone: b.driver?.phoneNumber,
+                  driverAvatar: b.driver?.profileImage || null,
                   driverRating: b.driver?.rating ? Number(b.driver.rating) : null,
                   vehicleModel: b.vehicle?.vehicleModel,
                   plateNumber: b.vehicle?.plateNumber,

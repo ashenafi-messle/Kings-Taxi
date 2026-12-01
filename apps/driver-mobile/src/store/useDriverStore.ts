@@ -131,6 +131,7 @@ interface DriverStoreState {
   restoreSession: () => Promise<void>;
   setRememberedIdentifier: (identifier: string, remember: boolean) => Promise<void>;
   loginSuccess: (profile: DriverProfile, identifierUsed: string) => void;
+  updateProfileAvatar: (avatarUrl: string | null) => void;
   logout: () => Promise<void>;
   toggleAvailability: () => Promise<void>;
   syncDriverState: () => Promise<void>;
@@ -253,6 +254,14 @@ export const useDriverStore = create<DriverStoreState>((set, get) => ({
         isRestoringSession: false,
       });
     }
+  },
+
+  updateProfileAvatar: (avatarUrl) => {
+    set((state) => ({
+      profile: state.profile
+        ? { ...state.profile, avatarUrl: avatarUrl || '' }
+        : null,
+    }));
   },
 
   setRememberedIdentifier: async (identifier, remember) => {

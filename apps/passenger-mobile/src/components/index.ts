@@ -28,3 +28,4 @@ export * from './authentication/TelegramAuthButton';
 export * from './authentication/RememberEmailCheckbox';
 export * from './KingsTaxiBrandShowcase';
 export * from './RoomImageCarousel';
+export * from './DriverAvatar';

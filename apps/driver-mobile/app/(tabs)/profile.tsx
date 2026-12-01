@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Image,
   Modal,
   Pressable,
@@ -11,22 +12,34 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  Camera,
   Car,
   ChevronRight,
   FileBadge,
   Globe,
   HelpCircle,
+  Image as ImageIcon,
   Info,
   LogOut,
   Mail,
   Phone,
   ShieldCheck,
+  Trash2,
+  User,
 } from 'lucide-react-native';
 import { CardShadow, Colors, Radius, Spacing } from '../../src/theme/tokens';
 import { useDriverStore } from '../../src/store/useDriverStore';
 import { DriverLanguage } from '../../src/types/driver.types';
 import { StatusPill } from '../../src/components/StatusPill';
 import { ConfirmModal } from '../../src/components/ConfirmModal';
+import {
+  openDeviceAppSettings,
+  pickDriverProfileFromGallery,
+  PreparedProfileImage,
+  removeDriverProfileImage,
+  takeDriverProfileWithCamera,
+  uploadDriverProfileImage,
+} from '../../src/services/driverProfileService';
 
 const LANGUAGES: Array<{ code: DriverLanguage; label: string }> = [
   { code: 'en', label: 'English' },
@@ -44,18 +57,127 @@ export default function DriverProfileScreen() {
   const soundAlertsEnabled = useDriverStore((s) => s.soundAlertsEnabled);
   const toggleSoundAlerts = useDriverStore((s) => s.toggleSoundAlerts);
   const logout = useDriverStore((s) => s.logout);
+  const updateProfileAvatar = useDriverStore((s) => s.updateProfileAvatar);
 
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [infoModal, setInfoModal] = useState<'SUPPORT' | 'ABOUT' | null>(null);
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
+  const [pendingPhoto, setPendingPhoto] = useState<PreparedProfileImage | null>(null);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoSuccess, setPhotoSuccess] = useState<string | null>(null);
+  const [permissionBlocked, setPermissionBlocked] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [profile?.avatarUrl]);
 
   if (!profile) return null;
+
+  const hasValidAvatar = Boolean(profile.avatarUrl && !avatarLoadError);
+
+  const handleOpenPhotoModal = () => {
+    setPendingPhoto(null);
+    setPhotoError(null);
+    setPermissionBlocked(false);
+    setUploadProgress(0);
+    setPhotoModalOpen(true);
+  };
+
+  const handlePickGallery = async () => {
+    if (isUploadingPhoto) return;
+    setPhotoError(null);
+    setPermissionBlocked(false);
+    const res = await pickDriverProfileFromGallery();
+    if (res.ok) {
+      setPendingPhoto(res.image);
+    } else if (!res.cancelled) {
+      setPhotoError(res.error || 'Could not select image.');
+      setPermissionBlocked(Boolean(res.permissionDenied && res.canAskAgain === false));
+    }
+  };
+
+  const handleTakePhoto = async () => {
+    if (isUploadingPhoto) return;
+    setPhotoError(null);
+    setPermissionBlocked(false);
+    const res = await takeDriverProfileWithCamera();
+    if (res.ok) {
+      setPendingPhoto(res.image);
+    } else if (!res.cancelled) {
+      setPhotoError(res.error || 'Could not capture photo.');
+      setPermissionBlocked(Boolean(res.permissionDenied && res.canAskAgain === false));
+    }
+  };
+
+  const handleConfirmUpload = async () => {
+    if (!pendingPhoto || isUploadingPhoto) return;
+    setIsUploadingPhoto(true);
+    setPhotoError(null);
+    setUploadProgress(5);
+    try {
+      const updated = await uploadDriverProfileImage(pendingPhoto, (pct) => setUploadProgress(pct));
+      updateProfileAvatar(updated.avatarUrl || updated.profileImage || null);
+      setAvatarLoadError(false);
+      setPendingPhoto(null);
+      setPhotoModalOpen(false);
+      setPhotoSuccess('Profile photo updated successfully.');
+      setTimeout(() => setPhotoSuccess(null), 4000);
+    } catch (err: any) {
+      setPhotoError(err?.message || 'Failed to upload profile photo. Please try again.');
+    } finally {
+      setIsUploadingPhoto(false);
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    if (isUploadingPhoto) return;
+    setIsUploadingPhoto(true);
+    setPhotoError(null);
+    try {
+      await removeDriverProfileImage();
+      updateProfileAvatar(null);
+      setPendingPhoto(null);
+      setPhotoModalOpen(false);
+      setPhotoSuccess('Profile photo removed.');
+      setTimeout(() => setPhotoSuccess(null), 4000);
+    } catch (err: any) {
+      setPhotoError(err?.message || 'Unable to remove profile photo.');
+    } finally {
+      setIsUploadingPhoto(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {/* Driver Header Card */}
         <View style={styles.profileCard}>
-          <Image source={{ uri: profile.avatarUrl }} style={styles.avatar} />
+          <Pressable
+            onPress={handleOpenPhotoModal}
+            style={styles.avatarTouchable}
+            accessibilityRole="button"
+            accessibilityLabel="Update profile picture"
+          >
+            {hasValidAvatar ? (
+              <Image
+                source={{ uri: profile.avatarUrl }}
+                style={styles.avatar}
+                onError={() => setAvatarLoadError(true)}
+              />
+            ) : (
+              <View style={styles.avatarFallback}>
+                <User size={36} color={Colors.secondaryText} />
+              </View>
+            )}
+            <View style={styles.avatarEditBadge}>
+              <Camera size={14} color={Colors.cardWhite} />
+            </View>
+          </Pressable>
+          <Text style={styles.avatarHintText}>Tap photo to update</Text>
+          {photoSuccess ? <Text style={styles.photoSuccessText}>{photoSuccess}</Text> : null}
           <Text style={styles.name}>{profile.fullName}</Text>
           <Text style={styles.code}>
             {profile.driverCode} • {profile.city}, Ethiopia
@@ -228,6 +350,110 @@ export default function DriverProfileScreen() {
           </View>
         </View>
       </Modal>
+      <Modal
+        visible={photoModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isUploadingPhoto) setPhotoModalOpen(false);
+        }}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Driver Profile Picture</Text>
+            <Text style={styles.photoModalSub}>
+              Choose a clear photo of yourself so passengers can easily recognize you at pickup.
+            </Text>
+
+            <View style={styles.previewWrap}>
+              {pendingPhoto ? (
+                <Image source={{ uri: pendingPhoto.uri }} style={styles.previewAvatar} />
+              ) : hasValidAvatar ? (
+                <Image source={{ uri: profile.avatarUrl }} style={styles.previewAvatar} />
+              ) : (
+                <View style={styles.previewFallback}>
+                  <User size={44} color={Colors.secondaryText} />
+                </View>
+              )}
+            </View>
+
+            {isUploadingPhoto ? (
+              <View style={styles.progressBox}>
+                <ActivityIndicator size="small" color={Colors.primaryBlack} />
+                <Text style={styles.progressText}>Uploading photo ({uploadProgress}%)...</Text>
+              </View>
+            ) : null}
+
+            {photoError ? (
+              <View style={styles.photoErrorBox}>
+                <Text style={styles.photoErrorText}>{photoError}</Text>
+                {permissionBlocked ? (
+                  <Pressable onPress={openDeviceAppSettings} style={styles.settingsLinkBtn}>
+                    <Text style={styles.settingsLinkText}>Open App Settings</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+
+            <View style={styles.photoActionsCol}>
+              <View style={styles.pickerRow}>
+                <Pressable
+                  onPress={handlePickGallery}
+                  disabled={isUploadingPhoto}
+                  style={[styles.pickerBtn, isUploadingPhoto && styles.disabledBtn]}
+                >
+                  <ImageIcon size={16} color={Colors.primaryBlack} />
+                  <Text style={styles.pickerBtnText}>Gallery</Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleTakePhoto}
+                  disabled={isUploadingPhoto}
+                  style={[styles.pickerBtn, isUploadingPhoto && styles.disabledBtn]}
+                >
+                  <Camera size={16} color={Colors.primaryBlack} />
+                  <Text style={styles.pickerBtnText}>Camera</Text>
+                </Pressable>
+              </View>
+
+              {pendingPhoto ? (
+                <Pressable
+                  onPress={handleConfirmUpload}
+                  disabled={isUploadingPhoto}
+                  style={[styles.uploadConfirmBtn, isUploadingPhoto && styles.disabledBtn]}
+                >
+                  <Text style={styles.uploadConfirmText}>
+                    {isUploadingPhoto ? 'Uploading...' : 'Update Profile Photo'}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {profile.avatarUrl && !pendingPhoto ? (
+                <Pressable
+                  onPress={handleRemovePhoto}
+                  disabled={isUploadingPhoto}
+                  style={[styles.removePhotoBtn, isUploadingPhoto && styles.disabledBtn]}
+                >
+                  <Trash2 size={15} color="#B91C1C" />
+                  <Text style={styles.removePhotoText}>Remove Current Photo</Text>
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                onPress={() => {
+                  if (!isUploadingPhoto) {
+                    setPendingPhoto(null);
+                    setPhotoModalOpen(false);
+                  }
+                }}
+                disabled={isUploadingPhoto}
+                style={styles.cancelPhotoBtn}
+              >
+                <Text style={styles.cancelPhotoText}>Cancel</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -383,4 +609,168 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalCloseText: { color: Colors.cardWhite, fontSize: 14, fontWeight: '700' },
+  avatarTouchable: {
+    position: 'relative',
+    width: 84,
+    height: 84,
+    marginBottom: 6,
+  },
+  avatarFallback: {
+    width: 78,
+    height: 78,
+    borderRadius: 39,
+    borderWidth: 2,
+    borderColor: Colors.primarySilver,
+    backgroundColor: Colors.screenBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarEditBadge: {
+    position: 'absolute',
+    right: 2,
+    bottom: 2,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Colors.primaryBlack,
+    borderWidth: 2,
+    borderColor: Colors.cardWhite,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarHintText: {
+    fontSize: 11,
+    color: Colors.secondaryText,
+    marginBottom: Spacing.sm,
+  },
+  photoSuccessText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#15803D',
+    marginBottom: Spacing.sm,
+  },
+  photoModalSub: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: Colors.secondaryText,
+    marginBottom: Spacing.md,
+  },
+  previewWrap: {
+    alignItems: 'center',
+    marginVertical: Spacing.md,
+  },
+  previewAvatar: {
+    width: 116,
+    height: 116,
+    borderRadius: 58,
+    borderWidth: 2,
+    borderColor: Colors.primarySilver,
+  },
+  previewFallback: {
+    width: 116,
+    height: 116,
+    borderRadius: 58,
+    borderWidth: 2,
+    borderColor: Colors.primarySilver,
+    backgroundColor: Colors.screenBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  progressBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginBottom: Spacing.md,
+  },
+  progressText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.primaryBlack,
+  },
+  photoErrorBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: Radius.md,
+    padding: Spacing.sm,
+    marginBottom: Spacing.md,
+    gap: 6,
+  },
+  photoErrorText: {
+    fontSize: 12,
+    color: '#B91C1C',
+  },
+  settingsLinkBtn: {
+    alignSelf: 'flex-start',
+  },
+  settingsLinkText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.primaryBlack,
+    textDecorationLine: 'underline',
+  },
+  photoActionsCol: {
+    gap: 10,
+  },
+  pickerRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  pickerBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.screenBg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  pickerBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.primaryBlack,
+  },
+  uploadConfirmBtn: {
+    backgroundColor: Colors.primaryBlack,
+    borderRadius: Radius.md,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  uploadConfirmText: {
+    color: Colors.cardWhite,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  removePhotoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: Radius.md,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  removePhotoText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#B91C1C',
+  },
+  cancelPhotoBtn: {
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  cancelPhotoText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.secondaryText,
+  },
+  disabledBtn: {
+    opacity: 0.55,
+  },
 });

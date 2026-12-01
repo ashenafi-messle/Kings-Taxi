@@ -416,7 +416,7 @@ export const useRideStore = create<RideState>((set, get) => ({
           phone: '', // Private
           rating: selectedDriver.rating,
           totalTrips: selectedDriver.totalTrips,
-          photoUrl: selectedDriver.profileImage || mockDriver.photoUrl,
+          photoUrl: selectedDriver.profileImage || '',
           vehicleMake: selectedDriver.vehicle?.vehicleModel?.split(' ')[0] || 'Toyota',
           vehicleModel: selectedDriver.vehicle?.vehicleModel || 'Corolla',
           vehiclePlate: selectedDriver.vehicle?.plateNumber || '3-A12345',
@@ -560,7 +560,7 @@ export const useRideStore = create<RideState>((set, get) => ({
         phone: '+251918000000',
         rating: driver.rating,
         totalTrips: driver.totalTrips,
-        photoUrl: driver.profileImage || mockDriver.photoUrl,
+        photoUrl: driver.profileImage || '',
         vehicleMake: driver.vehicle?.vehicleModel.split(' ')[0] || 'Toyota',
         vehicleModel: driver.vehicle?.vehicleModel || 'Corolla',
         vehiclePlate: driver.vehicle?.plateNumber || '3-A12345',
@@ -735,7 +735,9 @@ export const useRideStore = create<RideState>((set, get) => ({
       ? {
           ...current.driver,
           ...(payload.driver?.fullName ? { name: payload.driver.fullName } : {}),
-          ...(payload.driver?.profileImage ? { photoUrl: payload.driver.profileImage } : {}),
+          ...(payload.driver?.profileImage || payload.driverAvatar
+            ? { photoUrl: payload.driver?.profileImage || payload.driverAvatar }
+            : {}),
           ...(payload.vehicle?.plateNumber ? { vehiclePlate: payload.vehicle.plateNumber } : {}),
           ...(payload.vehicle?.make ? { vehicleMake: payload.vehicle.make } : {}),
           ...(payload.vehicle?.vehicleModel ? { vehicleModel: payload.vehicle.vehicleModel } : {}),
@@ -875,7 +877,9 @@ export const useRideStore = create<RideState>((set, get) => ({
       ? {
           ...current.driver,
           ...(payload.driver?.fullName ? { name: payload.driver.fullName } : {}),
-          ...(payload.driver?.profileImage ? { photoUrl: payload.driver.profileImage } : {}),
+          ...(payload.driver?.profileImage || payload.driverAvatar
+            ? { photoUrl: payload.driver?.profileImage || payload.driverAvatar }
+            : {}),
           ...(payload.vehicle?.plateNumber ? { vehiclePlate: payload.vehicle.plateNumber } : {}),
           ...(payload.vehicle?.make ? { vehicleMake: payload.vehicle.make } : {}),
           ...(payload.vehicle?.vehicleModel ? { vehicleModel: payload.vehicle.vehicleModel } : {}),
@@ -1240,7 +1244,7 @@ export const useRideStore = create<RideState>((set, get) => ({
                   phone: '+251918000000',
                   rating: b.driver.rating || 5.0,
                   totalTrips: 100,
-                  photoUrl: b.driver.profileImage || mockDriver.photoUrl,
+                  photoUrl: b.driver.profileImage || '',
                   vehicleMake: 'Toyota',
                   vehicleModel: b.vehicle?.vehicleModel || 'Corolla',
                   vehiclePlate: b.vehicle?.plateNumber || '3-A12345',

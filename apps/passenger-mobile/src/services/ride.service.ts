@@ -303,7 +303,7 @@ export class RideService {
           phone: '',
           rating: Number(rawDriver?.rating ?? b?.driverRating ?? 5.0),
           totalTrips: Number(rawDriver?.totalTrips ?? 0),
-          photoUrl: rawDriver?.profileImage || b?.driverAvatar || mockDriver.photoUrl,
+          photoUrl: rawDriver?.profileImage || b?.driverAvatar || '',
           vehicleMake: rawVehicle?.make || rawVehicle?.vehicleModel?.split(' ')[0] || rawVehicle?.model?.split(' ')[0] || 'Toyota',
           vehicleModel: rawVehicle?.vehicleModel || rawVehicle?.model || 'Corolla',
           vehiclePlate: rawVehicle?.plateNumber || '3-A00000',
