@@ -18,6 +18,9 @@ export async function ensureDatabaseSchema(): Promise<void> {
     return;
   }
 
+  // Always verify Driver Earnings Financial Ledger before any early-return checks
+  await ensureDriverEarningsLedgerSchema();
+
   try {
     // 1. Ensure admin_password_resets table exists
     const checkResetTable = await prisma.$queryRaw<Array<{ table_name: string }>>`
@@ -636,8 +639,13 @@ async function ensureHospitalitySchema(): Promise<void> {
   } catch (err: any) {
     logger.error({ err: err.message }, '[Schema Initializer] Error verifying Hospitality schema');
   }
+}
 
-  // Driver Earnings Financial Ledger — isolated so earlier blocks never skip it
+/**
+ * Ensures the Driver Earnings Financial Ledger enums, table, constraints, and indexes exist.
+ * Kept isolated from early-return checks in ensureDatabaseSchema() so it always runs at startup.
+ */
+export async function ensureDriverEarningsLedgerSchema(): Promise<void> {
   try {
     const ledgerStatements = [
       `DO $$ BEGIN CREATE TYPE "DriverEarningTransactionType" AS ENUM ('TRIP_EARNING', 'PLATFORM_COMMISSION', 'ADJUSTMENT_CREDIT', 'ADJUSTMENT_DEBIT', 'REFUND_REVERSAL'); EXCEPTION WHEN duplicate_object THEN null; END $$;`,
@@ -678,8 +686,21 @@ async function ensureHospitalitySchema(): Promise<void> {
     for (const stmt of ledgerStatements) {
       await prisma.$executeRawUnsafe(stmt);
     }
-    logger.info('[Schema Initializer] Driver Earnings Ledger schema verified.');
+    const verifyTable = await prisma.$queryRaw<Array<{ exists: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'driver_earning_ledger'
+      ) AS "exists"
+    `;
+    if (!verifyTable[0]?.exists) {
+      throw new Error('Table public.driver_earning_ledger still missing after DDL execution.');
+    }
+    logger.info('[Schema Initializer] Driver Earnings Ledger schema verified (public.driver_earning_ledger exists).');
   } catch (err: any) {
-    logger.error({ err: err.message }, '[Schema Initializer] Error verifying Driver Earnings Ledger schema');
+    logger.error(
+      { err: err?.message, code: err?.code },
+      '[Schema Initializer] Error verifying Driver Earnings Ledger schema'
+    );
   }
 }
