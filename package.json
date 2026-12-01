@@ -27,7 +27,8 @@
     "audit:i18n": "node scripts/audit-translations.js",
     "test:i18n": "node scripts/test-multilingual-runtime.js",
     "build:android": "cd apps/passenger-mobile && eas build --platform android --profile preview",
-    "build:ios": "cd apps/passenger-mobile && eas build --platform ios --profile preview",
+    "build:driver:android": "cd apps/driver-mobile && eas build --platform android --profile preview",
+    "build:ios": "cd apps/passenger-mobile && eas build --platform ios --profile preview-ios",
     "build:production": "cd apps/passenger-mobile && eas build --platform all --profile production",
     "postinstall": "node scripts/patch-expo-cli.js"
   },
