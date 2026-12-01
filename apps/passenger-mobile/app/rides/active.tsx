@@ -281,34 +281,46 @@ export default function ActiveRideScreen() {
     }
   };
 
-  // Live elapsed minutes
+  // Live elapsed minutes (freeze once completed using authoritative backend duration)
   const getElapsedMinutes = () => {
+    if (currentRide.status === 'TRIP_COMPLETED' || currentRide.status === 'PAYMENT_COMPLETED') {
+      return (
+        finalFareBreakdown?.durationMinutes ??
+        (journeyDurationSeconds > 0 ? Math.max(1, Math.round(journeyDurationSeconds / 60)) : currentRide.estimatedDurationMins || 1)
+      );
+    }
     if (!currentRide.startedAt) return Math.round(journeyDurationSeconds / 60) || 1;
     const diffMs = Date.now() - new Date(currentRide.startedAt).getTime();
     return Math.max(1, Math.round(diffMs / 60000));
   };
 
-  // Live distance in KM
-  const liveDistanceKm = activeTracking?.officialDistanceMeters
-    ? (activeTracking.officialDistanceMeters / 1000).toFixed(2)
-    : journeyDistanceMeters > 0
-      ? (journeyDistanceMeters / 1000).toFixed(2)
-      : currentRide.distanceKm > 0
-        ? currentRide.distanceKm.toFixed(2)
-        : '0.00';
+  // Live distance in KM (prefer authoritative backend breakdown when available)
+  const liveDistanceKm =
+    finalFareBreakdown?.distanceKm !== undefined && finalFareBreakdown.distanceKm > 0
+      ? finalFareBreakdown.distanceKm.toFixed(2)
+      : activeTracking?.officialDistanceMeters
+        ? (activeTracking.officialDistanceMeters / 1000).toFixed(2)
+        : journeyDistanceMeters > 0
+          ? (journeyDistanceMeters / 1000).toFixed(2)
+          : currentRide.distanceKm > 0
+            ? currentRide.distanceKm.toFixed(2)
+            : '0.00';
 
   const isGpsInterrupted = activeTracking?.trackingQuality === 'INTERRUPTED';
 
-  // Dynamic Fare calculation
+  // Authoritative backend fare breakdown (fallback to category estimate only if pre-completion)
   const baseRate = tempSelectedCategory === 'vip' ? 200 : tempSelectedCategory === 'comfort' ? 150 : 100;
   const kmRate = tempSelectedCategory === 'vip' ? 45 : tempSelectedCategory === 'comfort' ? 35 : 25;
   const minRate = tempSelectedCategory === 'vip' ? 4 : tempSelectedCategory === 'comfort' ? 3 : 2;
 
   const currentDistanceKmNum = Number(liveDistanceKm) || 0;
   const currentElapsedMinsNum = getElapsedMinutes();
+  const displayBaseFare = finalFareBreakdown?.baseFare ?? baseRate;
+  const displayDistanceFare = finalFareBreakdown?.distanceFare ?? Math.round(currentDistanceKmNum * kmRate);
+  const displayTimeFare = finalFareBreakdown?.timeFare ?? Math.round(currentElapsedMinsNum * minRate);
   const calculatedFare =
-    currentRide.finalPrice ||
-    finalFareBreakdown?.totalFare ||
+    finalFareBreakdown?.totalFare ??
+    currentRide.finalPrice ??
     Math.round(baseRate + currentDistanceKmNum * kmRate + currentElapsedMinsNum * minRate);
 
   const handleProceedToPayment = () => {
@@ -699,19 +711,25 @@ export default function ActiveRideScreen() {
               <View style={styles.fareDivider} />
               <View style={styles.fareRowItem}>
                 <Text style={styles.fareRowLabel}>Base Starting Fare</Text>
-                <Text style={styles.fareRowVal}>ETB {baseRate}</Text>
+                <Text style={styles.fareRowVal}>{formatETB(displayBaseFare)}</Text>
               </View>
               <View style={styles.fareRowItem}>
                 <Text style={styles.fareRowLabel}>
-                  Distance Travelled ({liveDistanceKm} km @ ETB {kmRate}/km)
+                  Distance Travelled ({liveDistanceKm} km)
                 </Text>
-                <Text style={styles.fareRowVal}>ETB {Math.round(currentDistanceKmNum * kmRate)}</Text>
+                <Text style={styles.fareRowVal}>{formatETB(displayDistanceFare)}</Text>
               </View>
               <View style={styles.fareRowItem}>
                 <Text style={styles.fareRowLabel}>
-                  Journey Duration ({currentElapsedMinsNum} mins @ ETB {minRate}/min)
+                  Journey Duration ({currentElapsedMinsNum} mins)
                 </Text>
-                <Text style={styles.fareRowVal}>ETB {Math.round(currentElapsedMinsNum * minRate)}</Text>
+                <Text style={styles.fareRowVal}>{formatETB(displayTimeFare)}</Text>
+              </View>
+              <View style={styles.fareRowItem}>
+                <Text style={styles.fareRowLabel}>Route</Text>
+                <Text style={styles.fareRowVal} numberOfLines={1}>
+                  {pickup?.title || 'Pickup'} → {destination?.title || 'Destination'}
+                </Text>
               </View>
               <View style={styles.fareDivider} />
               <View style={styles.fareTotalRow}>

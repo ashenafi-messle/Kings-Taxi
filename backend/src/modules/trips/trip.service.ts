@@ -504,16 +504,16 @@ export class TripService {
     const latestSample = freshSamples[freshSamples.length - 1];
     const fareBreakdown = booking.fareSnapshot
       ? fareService.computeFare(
-          {
-            baseFare: Number(booking.fareSnapshot.baseFare),
-            perKilometreRate: Number(booking.fareSnapshot.perKilometreRate),
-            perMinuteRate: Number(booking.fareSnapshot.perMinuteRate),
-            minimumFare: Number(booking.fareSnapshot.minimumFare),
-            currency: booking.fareSnapshot.currency,
-          },
-          totalOfficialDistanceMeters,
-          durationSeconds
-        )
+        {
+          baseFare: Number(booking.fareSnapshot.baseFare),
+          perKilometreRate: Number(booking.fareSnapshot.perKilometreRate),
+          perMinuteRate: Number(booking.fareSnapshot.perMinuteRate),
+          minimumFare: Number(booking.fareSnapshot.minimumFare),
+          currency: booking.fareSnapshot.currency,
+        },
+        totalOfficialDistanceMeters,
+        durationSeconds
+      )
       : null;
 
     if (currentLat !== null && currentLon !== null) {
@@ -827,17 +827,17 @@ export class TripService {
       const durationSeconds = Math.max(
         1,
         booking.trip?.actualDurationSeconds ??
-          snapshot?.durationSeconds ??
-          Math.round((completedAtDate.getTime() - startedAtMs) / 1000)
+        snapshot?.durationSeconds ??
+        Math.round((completedAtDate.getTime() - startedAtMs) / 1000)
       );
       const rates = snapshot
         ? {
-            baseFare: Number(snapshot.baseFare),
-            perKilometreRate: Number(snapshot.perKilometreRate),
-            perMinuteRate: Number(snapshot.perMinuteRate),
-            minimumFare: Number(snapshot.minimumFare),
-            currency: snapshot.currency,
-          }
+          baseFare: Number(snapshot.baseFare),
+          perKilometreRate: Number(snapshot.perKilometreRate),
+          perMinuteRate: Number(snapshot.perMinuteRate),
+          minimumFare: Number(snapshot.minimumFare),
+          currency: snapshot.currency,
+        }
         : await fareService.getActiveFareConfig(booking.vehicle?.vehicleType || VehicleType.STANDARD_SEDAN);
 
       const fareBreakdown = fareService.computeFare(rates, distanceMeters, durationSeconds);
@@ -877,12 +877,12 @@ export class TripService {
 
     const snapshotRates = snapshot
       ? {
-          baseFare: Number(snapshot.baseFare),
-          perKilometreRate: Number(snapshot.perKilometreRate),
-          perMinuteRate: Number(snapshot.perMinuteRate),
-          minimumFare: Number(snapshot.minimumFare),
-          currency: snapshot.currency,
-        }
+        baseFare: Number(snapshot.baseFare),
+        perKilometreRate: Number(snapshot.perKilometreRate),
+        perMinuteRate: Number(snapshot.perMinuteRate),
+        minimumFare: Number(snapshot.minimumFare),
+        currency: snapshot.currency,
+      }
       : await fareService.getActiveFareConfig(booking.vehicle?.vehicleType || VehicleType.STANDARD_SEDAN);
 
     const fareBreakdown = fareService.computeFare(snapshotRates, finalDistanceMeters, durationSeconds);
@@ -1030,6 +1030,20 @@ export class TripService {
 
       return {
         booking: updatedBooking,
+        tripId: completedTrip.id,
+        rideId: booking.id,
+        status: BookingStatus.TRIP_COMPLETED,
+        tripStatus: TripStatus.COMPLETED,
+        driverId: booking.driverId,
+        passengerId: booking.passengerId,
+        finalFare: fareBreakdown.totalFare,
+        currency: fareBreakdown.currency,
+        distance: fareBreakdown.distanceKm,
+        duration: fareBreakdown.durationMinutes,
+        pickupLocation: booking.pickupLocation,
+        destinationLocation: booking.destinationLocation,
+        paymentStatus: booking.payment?.paymentStatus || 'PENDING',
+        paymentMethod: booking.payment?.paymentMethod || 'CASH',
         fareBreakdown,
         distanceMeters: finalDistanceMeters,
         durationSeconds,
@@ -1042,9 +1056,20 @@ export class TripService {
 
     const completedPayload = {
       rideId: booking.id,
+      tripId: result.tripId,
       bookingReference: booking.bookingReference,
       status: BookingStatus.TRIP_COMPLETED,
       tripStatus: TripStatus.COMPLETED,
+      driverId: booking.driverId,
+      passengerId: booking.passengerId,
+      finalFare: result.finalFare,
+      currency: result.currency,
+      distance: result.distance,
+      duration: result.duration,
+      pickupLocation: result.pickupLocation,
+      destinationLocation: result.destinationLocation,
+      paymentStatus: result.paymentStatus,
+      paymentMethod: result.paymentMethod,
       startedAt: startedAt.toISOString(),
       completedAt: result.completedAt,
       distanceMeters: result.distanceMeters,
@@ -1079,11 +1104,11 @@ export class TripService {
       availabilityStatus: DriverAvailabilityStatus.AVAILABLE,
       subcityIds: driver
         ? Array.from(
-            new Set([
-              ...(driver.primarySubcityId ? [driver.primarySubcityId] : []),
-              ...driver.subcities.map((s) => s.subcityId),
-            ])
-          )
+          new Set([
+            ...(driver.primarySubcityId ? [driver.primarySubcityId] : []),
+            ...driver.subcities.map((s) => s.subcityId),
+          ])
+        )
         : [],
     });
 
@@ -1146,33 +1171,33 @@ export class TripService {
 
     const fareBreakdown = snapshot
       ? fareService.computeFare(
-          {
-            baseFare: Number(snapshot.baseFare),
-            perKilometreRate: Number(snapshot.perKilometreRate),
-            perMinuteRate: Number(snapshot.perMinuteRate),
-            minimumFare: Number(snapshot.minimumFare),
-            currency: snapshot.currency,
-          },
-          distanceMeters,
-          durationSeconds
-        )
+        {
+          baseFare: Number(snapshot.baseFare),
+          perKilometreRate: Number(snapshot.perKilometreRate),
+          perMinuteRate: Number(snapshot.perMinuteRate),
+          minimumFare: Number(snapshot.minimumFare),
+          currency: snapshot.currency,
+        },
+        distanceMeters,
+        durationSeconds
+      )
       : null;
 
     // Fetch bounded recent valid GPS trail for map route rendering (avoid full history load)
     const recentSamples = session
       ? await prisma.tripLocationSample.findMany({
-          where: {
-            trackingSessionId: session.id,
-            validationStatus: LocationValidationStatus.VALID,
-          },
-          orderBy: { sequenceNumber: 'desc' },
-          take: 60,
-          select: {
-            latitude: true,
-            longitude: true,
-            deviceTimestamp: true,
-          },
-        })
+        where: {
+          trackingSessionId: session.id,
+          validationStatus: LocationValidationStatus.VALID,
+        },
+        orderBy: { sequenceNumber: 'desc' },
+        take: 60,
+        select: {
+          latitude: true,
+          longitude: true,
+          deviceTimestamp: true,
+        },
+      })
       : [];
 
     const latestLat = session?.lastLatitude ?? booking.driver?.currentLatitude ?? null;
@@ -1192,10 +1217,10 @@ export class TripService {
       latestLocation:
         latestLat !== null && latestLon !== null
           ? {
-              latitude: latestLat,
-              longitude: latestLon,
-              updatedAt: (session?.lastValidLocationAt || booking.driver?.lastLocationUpdate || new Date()).toISOString(),
-            }
+            latitude: latestLat,
+            longitude: latestLon,
+            updatedAt: (session?.lastValidLocationAt || booking.driver?.lastLocationUpdate || new Date()).toISOString(),
+          }
           : null,
       startLocation:
         booking.trip?.startLatitude !== null && booking.trip?.startLatitude !== undefined && booking.trip?.startLongitude !== null && booking.trip?.startLongitude !== undefined
@@ -1218,12 +1243,12 @@ export class TripService {
       stateVersion: Date.now(),
       driver: booking.driver
         ? {
-            id: booking.driver.id,
-            fullName: booking.driver.fullName,
-            profileImage: booking.driver.profileImage,
-            rating: booking.driver.rating,
-            totalTrips: booking.driver.totalTrips,
-          }
+          id: booking.driver.id,
+          fullName: booking.driver.fullName,
+          profileImage: booking.driver.profileImage,
+          rating: booking.driver.rating,
+          totalTrips: booking.driver.totalTrips,
+        }
         : null,
       vehicle: booking.vehicle || null,
     };

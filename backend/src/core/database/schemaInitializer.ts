@@ -632,19 +632,17 @@ async function ensureHospitalitySchema(): Promise<void> {
       CREATE INDEX IF NOT EXISTS "support_ticket_audit_logs_action_idx" ON "support_ticket_audit_logs"("action");
     `);
 
-    // Driver Earnings Financial Ledger
-    await prisma.$executeRawUnsafe(`
-      DO $$ BEGIN
-        CREATE TYPE "DriverEarningTransactionType" AS ENUM ('TRIP_EARNING', 'PLATFORM_COMMISSION', 'ADJUSTMENT_CREDIT', 'ADJUSTMENT_DEBIT', 'REFUND_REVERSAL');
-      EXCEPTION
-        WHEN duplicate_object THEN null;
-      END $$;
-      DO $$ BEGIN
-        CREATE TYPE "DriverEarningStatus" AS ENUM ('PENDING', 'CONFIRMED', 'REVERSED');
-      EXCEPTION
-        WHEN duplicate_object THEN null;
-      END $$;
-      CREATE TABLE IF NOT EXISTS "driver_earning_ledger" (
+    logger.info('[Schema Initializer] Hospitality, Hotel Partners & Room Images schema verified.');
+  } catch (err: any) {
+    logger.error({ err: err.message }, '[Schema Initializer] Error verifying Hospitality schema');
+  }
+
+  // Driver Earnings Financial Ledger — isolated so earlier blocks never skip it
+  try {
+    const ledgerStatements = [
+      `DO $$ BEGIN CREATE TYPE "DriverEarningTransactionType" AS ENUM ('TRIP_EARNING', 'PLATFORM_COMMISSION', 'ADJUSTMENT_CREDIT', 'ADJUSTMENT_DEBIT', 'REFUND_REVERSAL'); EXCEPTION WHEN duplicate_object THEN null; END $$;`,
+      `DO $$ BEGIN CREATE TYPE "DriverEarningStatus" AS ENUM ('PENDING', 'CONFIRMED', 'REVERSED'); EXCEPTION WHEN duplicate_object THEN null; END $$;`,
+      `CREATE TABLE IF NOT EXISTS "driver_earning_ledger" (
         "id" UUID NOT NULL DEFAULT gen_random_uuid(),
         "driver_id" UUID NOT NULL,
         "booking_id" UUID,
@@ -669,17 +667,19 @@ async function ensureHospitalitySchema(): Promise<void> {
         CONSTRAINT "driver_earning_ledger_booking_id_fkey" FOREIGN KEY ("booking_id") REFERENCES "bookings"("id") ON DELETE SET NULL ON UPDATE CASCADE,
         CONSTRAINT "driver_earning_ledger_trip_id_fkey" FOREIGN KEY ("trip_id") REFERENCES "trips"("id") ON DELETE SET NULL ON UPDATE CASCADE,
         CONSTRAINT "driver_earning_ledger_payment_id_fkey" FOREIGN KEY ("payment_id") REFERENCES "payments"("id") ON DELETE SET NULL ON UPDATE CASCADE
-      );
-      CREATE UNIQUE INDEX IF NOT EXISTS "driver_earning_ledger_idempotency_key_key" ON "driver_earning_ledger"("idempotency_key");
-      CREATE INDEX IF NOT EXISTS "driver_earning_ledger_driver_id_status_effective_at_idx" ON "driver_earning_ledger"("driver_id", "status", "effective_at");
-      CREATE INDEX IF NOT EXISTS "driver_earning_ledger_driver_id_transaction_type_effective_at_idx" ON "driver_earning_ledger"("driver_id", "transaction_type", "effective_at");
-      CREATE INDEX IF NOT EXISTS "driver_earning_ledger_booking_id_idx" ON "driver_earning_ledger"("booking_id");
-      CREATE INDEX IF NOT EXISTS "driver_earning_ledger_trip_id_idx" ON "driver_earning_ledger"("trip_id");
-      CREATE INDEX IF NOT EXISTS "driver_earning_ledger_payment_id_idx" ON "driver_earning_ledger"("payment_id");
-    `);
-
-    logger.info('[Schema Initializer] Hospitality, Hotel Partners, Room Images & Driver Earnings Ledger schema verified.');
+      );`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "driver_earning_ledger_idempotency_key_key" ON "driver_earning_ledger"("idempotency_key");`,
+      `CREATE INDEX IF NOT EXISTS "driver_earning_ledger_driver_id_status_effective_at_idx" ON "driver_earning_ledger"("driver_id", "status", "effective_at");`,
+      `CREATE INDEX IF NOT EXISTS "driver_earning_ledger_driver_id_transaction_type_effective_at_idx" ON "driver_earning_ledger"("driver_id", "transaction_type", "effective_at");`,
+      `CREATE INDEX IF NOT EXISTS "driver_earning_ledger_booking_id_idx" ON "driver_earning_ledger"("booking_id");`,
+      `CREATE INDEX IF NOT EXISTS "driver_earning_ledger_trip_id_idx" ON "driver_earning_ledger"("trip_id");`,
+      `CREATE INDEX IF NOT EXISTS "driver_earning_ledger_payment_id_idx" ON "driver_earning_ledger"("payment_id");`,
+    ];
+    for (const stmt of ledgerStatements) {
+      await prisma.$executeRawUnsafe(stmt);
+    }
+    logger.info('[Schema Initializer] Driver Earnings Ledger schema verified.');
   } catch (err: any) {
-    logger.error({ err: err.message }, '[Schema Initializer] Error verifying Hospitality schema');
+    logger.error({ err: err.message }, '[Schema Initializer] Error verifying Driver Earnings Ledger schema');
   }
 }
