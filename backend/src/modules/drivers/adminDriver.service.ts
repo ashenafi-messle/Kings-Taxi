@@ -18,6 +18,7 @@ import {
   computeTempPasswordExpiry,
 } from '../../utils/driverPassword';
 import { normalizeEthiopianPhone } from '../../utils/phone';
+import { emitAvailabilityChanged } from '../realtime/rideSocket';
 import {
   validateAndUploadDocument,
   cleanupUploadedAssets,
@@ -1029,11 +1030,22 @@ export class AdminDriverService {
   }
 
   /**
-   * Update driver profile details
+   * Update driver profile details (including operating subcity assignment)
    */
   async updateDriver(driverId: string, payload: UpdateDriverPayload, adminIdentifier: string) {
-    const driver = await prisma.driver.findUnique({ where: { id: driverId } });
-    if (!driver) {
+    if (!UUID_REGEX.test(driverId)) {
+      throw new AppError('Invalid driver identifier format.', 400);
+    }
+
+    const driver = await prisma.driver.findUnique({
+      where: { id: driverId },
+      include: {
+        subcities: {
+          select: { subcityId: true },
+        },
+      },
+    });
+    if (!driver || driver.deletedAt) {
       throw new AppError('Driver not found', 404);
     }
 
@@ -1049,6 +1061,25 @@ export class AdminDriverService {
     if (payload.emergencyContactPhone !== undefined) data.emergencyContactPhone = payload.emergencyContactPhone;
     if (payload.emergencyContactRelationship !== undefined) data.emergencyContactRelationship = payload.emergencyContactRelationship;
     if (payload.profileImage !== undefined) data.profileImage = payload.profileImage;
+
+    let resolvedSubcityId: string | undefined;
+    let resolvedSubcityName: string | undefined;
+    if (payload.subcityId !== undefined) {
+      const cleanSubcityId = (payload.subcityId || '').trim();
+      if (!UUID_REGEX.test(cleanSubcityId)) {
+        throw new AppError('Invalid subcity identifier format.', 400);
+      }
+      const subcity = await prisma.subcity.findFirst({
+        where: { id: cleanSubcityId, isActive: true },
+        select: { id: true, name: true },
+      });
+      if (!subcity) {
+        throw new AppError('Selected subcity was not found or is inactive.', 400);
+      }
+      resolvedSubcityId = subcity.id;
+      resolvedSubcityName = subcity.name;
+      data.primarySubcityId = subcity.id;
+    }
 
     if (payload.phone) {
       const phoneRes = normalizeEthiopianPhone(payload.phone);
@@ -1070,12 +1101,67 @@ export class AdminDriverService {
       }
     }
 
-    await prisma.driver.update({
-      where: { id: driverId },
-      data,
+    const previousSubcityIds = Array.from(
+      new Set([
+        ...(driver.primarySubcityId ? [driver.primarySubcityId] : []),
+        ...(driver.subcities || []).map((s) => s.subcityId),
+      ])
+    );
+
+    await prisma.$transaction(async (tx) => {
+      await tx.driver.update({
+        where: { id: driverId },
+        data,
+      });
+
+      if (resolvedSubcityId) {
+        await tx.driverSubcity.deleteMany({
+          where: { driverId },
+        });
+        await tx.driverSubcity.create({
+          data: {
+            driverId,
+            subcityId: resolvedSubcityId,
+            isPrimary: true,
+          },
+        });
+      }
     });
 
-    logger.info({ driverId, admin: adminIdentifier }, '[AdminDriverService] Driver updated');
+    if (resolvedSubcityId) {
+      await auditService.record({
+        actorType: ActorType.ADMIN,
+        action: 'DRIVER_SUBCITY_UPDATED',
+        entityType: 'DRIVER',
+        entityId: driverId,
+        metadata: {
+          admin: adminIdentifier,
+          previousSubcityIds,
+          newSubcityId: resolvedSubcityId,
+          newSubcityName: resolvedSubcityName,
+        },
+      });
+
+      if (
+        driver.availabilityStatus === DriverAvailabilityStatus.AVAILABLE ||
+        driver.availabilityStatus === DriverAvailabilityStatus.ONLINE
+      ) {
+        try {
+          emitAvailabilityChanged({
+            driverId,
+            availabilityStatus: driver.availabilityStatus,
+            subcityIds: Array.from(new Set([resolvedSubcityId, ...previousSubcityIds])),
+          });
+        } catch {
+          // Non-fatal if socket server is not initialized (e.g. unit tests)
+        }
+      }
+    }
+
+    logger.info(
+      { driverId, subcityId: resolvedSubcityId, admin: adminIdentifier },
+      '[AdminDriverService] Driver updated'
+    );
     return this.getDriverById(driverId);
   }
 

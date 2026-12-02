@@ -24,12 +24,13 @@ import {
   Search,
   X,
   Plus,
+  Pencil,
 } from 'lucide-react';
 import { PageHeader } from '../../../../components/common/PageHeader';
 import { StatusBadge } from '../../../../components/common/StatusBadge';
 import { ConfirmDialog } from '../../../../components/common/ConfirmDialog';
 import { DocumentReviewModal } from '../../../../components/common/DocumentReviewModal';
-import { DriverService } from '../../../../services/driverService';
+import { DriverService, SubcityOption } from '../../../../services/driverService';
 import { VehicleService } from '../../../../services/vehicleService';
 import { Driver } from '../../../../types';
 import { formatDate, formatDateTime } from '../../../../utils/dateUtils';
@@ -58,6 +59,22 @@ export default function DriverDetailPage() {
   const [assignmentNotes, setAssignmentNotes] = useState('');
   const [isSubmittingVehicle, setIsSubmittingVehicle] = useState(false);
   const [vehicleFeedback, setVehicleFeedback] = useState<{ type: 'success' | 'danger'; message: string } | null>(null);
+
+  // Edit Driver Profile & Operating Subcity State
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [subcities, setSubcities] = useState<SubcityOption[]>([]);
+  const [isLoadingSubcities, setIsLoadingSubcities] = useState(false);
+  const [subcitiesError, setSubcitiesError] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({
+    fullName: '',
+    phone: '',
+    email: '',
+    city: 'Gondar',
+    subcityId: '',
+  });
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [profileFeedback, setProfileFeedback] = useState<{ type: 'success' | 'danger'; message: string } | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
     title: string;
@@ -110,6 +127,82 @@ export default function DriverDetailPage() {
     setVehicleFeedback(null);
     setIsVehicleModalOpen(true);
     void fetchAssignableVehicles('');
+  };
+
+  const loadSubcities = async () => {
+    setIsLoadingSubcities(true);
+    setSubcitiesError(null);
+    try {
+      const list = await DriverService.getSubcitiesStrict();
+      setSubcities(list);
+    } catch (err: any) {
+      setSubcitiesError(err?.message || 'Unable to load operating subcities.');
+    } finally {
+      setIsLoadingSubcities(false);
+    }
+  };
+
+  const openEditProfileModal = () => {
+    if (!driver) return;
+    setEditForm({
+      fullName: driver.fullName || '',
+      phone: driver.phone || '',
+      email: driver.email || '',
+      city: driver.city || 'Gondar',
+      subcityId: driver.subcityId || '',
+    });
+    setEditError(null);
+    setIsEditModalOpen(true);
+    void loadSubcities();
+  };
+
+  const isEditDirty = Boolean(
+    driver &&
+      (editForm.fullName.trim() !== (driver.fullName || '') ||
+        editForm.phone.trim() !== (driver.phone || '') ||
+        editForm.email.trim().toLowerCase() !== (driver.email || '').toLowerCase() ||
+        editForm.city.trim() !== (driver.city || 'Gondar') ||
+        editForm.subcityId !== (driver.subcityId || ''))
+  );
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!driver || isSavingProfile) return;
+
+    if (!editForm.fullName.trim()) {
+      setEditError('Driver full name is required.');
+      return;
+    }
+    if (!editForm.subcityId) {
+      setEditError('Please select a valid Operating Subcity.');
+      return;
+    }
+
+    setIsSavingProfile(true);
+    setEditError(null);
+    try {
+      const updated = await DriverService.updateDriver(driver.id, {
+        fullName: editForm.fullName.trim(),
+        phone: editForm.phone.trim(),
+        email: editForm.email.trim() || undefined,
+        city: editForm.city.trim() || 'Gondar',
+        subcityId: editForm.subcityId,
+      });
+
+      if (updated) {
+        setDriver(updated);
+      }
+      setIsEditModalOpen(false);
+      setProfileFeedback({
+        type: 'success',
+        message: 'Driver profile and operating subcity updated successfully.',
+      });
+      await loadDriver();
+    } catch (err: any) {
+      setEditError(err?.message || 'Failed to save driver profile. Please try again.');
+    } finally {
+      setIsSavingProfile(false);
+    }
   };
 
   const handleConfirmVehicleAssignment = async () => {
@@ -277,6 +370,14 @@ export default function DriverDetailPage() {
               <ArrowLeft size={14} className="me-1" />
               <span>Back</span>
             </Link>
+            <button
+              type="button"
+              className="btn btn-outline-dark btn-sm d-flex align-items-center gap-1.5"
+              onClick={openEditProfileModal}
+            >
+              <Pencil size={14} />
+              <span>Edit Driver</span>
+            </button>
             {driver.verificationStatus !== 'APPROVED' && (
               <button
                 type="button"
@@ -330,6 +431,12 @@ export default function DriverDetailPage() {
                 <StatusBadge status={driver.availabilityStatus} />
               </div>
 
+              {profileFeedback && (
+                <div className={`alert alert-${profileFeedback.type} py-2 px-2.5 small mb-3 text-start`}>
+                  {profileFeedback.message}
+                </div>
+              )}
+
               <div className="border-top pt-3 text-start">
                 <div className="mb-2.5">
                   <span className="text-muted small d-block">Phone Number</span>
@@ -346,7 +453,17 @@ export default function DriverDetailPage() {
                   <span className="text-obsidian fw-medium small">{driver.city}</span>
                 </div>
                 <div className="mb-2.5">
-                  <span className="text-muted small d-block">Initial Subcity (Presence Zone)</span>
+                  <div className="d-flex align-items-center justify-content-between">
+                    <span className="text-muted small d-block">Operating Subcity</span>
+                    <button
+                      type="button"
+                      className="btn btn-link btn-sm p-0 text-decoration-none fw-semibold"
+                      style={{ fontSize: '0.75rem', color: '#B4821D' }}
+                      onClick={openEditProfileModal}
+                    >
+                      Change
+                    </button>
+                  </div>
                   <span className="text-obsidian fw-medium small">
                     {driver.subcityName || 'Not assigned'}
                   </span>
@@ -862,6 +979,143 @@ export default function DriverDetailPage() {
                     : 'Confirm Assignment'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Driver Profile & Operating Subcity Modal */}
+      {isEditModalOpen && (
+        <div
+          className="modal d-block"
+          tabIndex={-1}
+          style={{ backgroundColor: 'rgba(15, 17, 21, 0.55)', zIndex: 1055 }}
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content border-0 shadow-lg rounded-3">
+              <form onSubmit={handleSaveProfile}>
+                <div className="modal-header border-bottom">
+                  <div className="d-flex align-items-center gap-2">
+                    <MapPin size={18} className="text-gold" />
+                    <h5 className="modal-title h6 fw-bold mb-0">
+                      Edit Driver Profile &amp; Operating Subcity
+                    </h5>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-close"
+                    disabled={isSavingProfile}
+                    onClick={() => setIsEditModalOpen(false)}
+                  />
+                </div>
+
+                <div className="modal-body p-4 d-flex flex-column gap-3">
+                  {editError && (
+                    <div className="alert alert-danger py-2 px-3 small mb-0">{editError}</div>
+                  )}
+
+                  <div>
+                    <label className="form-label small fw-semibold text-obsidian">
+                      Operating Subcity <span className="text-danger">*</span>
+                    </label>
+                    {isLoadingSubcities ? (
+                      <div className="form-control bg-light text-muted small d-flex align-items-center gap-2">
+                        <span className="spinner-border spinner-border-sm" role="status" />
+                        <span>Loading active subcities...</span>
+                      </div>
+                    ) : subcitiesError ? (
+                      <div className="alert alert-warning py-2 px-3 small mb-0 d-flex align-items-center justify-content-between gap-2">
+                        <span>{subcitiesError}</span>
+                        <button
+                          type="button"
+                          className="btn btn-outline-dark btn-sm py-0 px-2"
+                          onClick={loadSubcities}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : (
+                      <select
+                        className="form-select"
+                        value={editForm.subcityId}
+                        onChange={(e) => setEditForm((prev) => ({ ...prev, subcityId: e.target.value }))}
+                        required
+                      >
+                        <option value="">Select Operating Subcity...</option>
+                        {subcities.map((sc) => (
+                          <option key={sc.id} value={sc.id}>
+                            {sc.name} ({sc.city})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <div className="form-text text-xs">
+                      Changing the operating subcity updates where this driver appears for new passenger ride requests without affecting active rides.
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="form-label small fw-semibold text-obsidian">Full Name</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={editForm.fullName}
+                      onChange={(e) => setEditForm((prev) => ({ ...prev, fullName: e.target.value }))}
+                      required
+                    />
+                  </div>
+
+                  <div className="row g-2">
+                    <div className="col-12 col-sm-6">
+                      <label className="form-label small fw-semibold text-obsidian">Phone Number</label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        value={editForm.phone}
+                        onChange={(e) => setEditForm((prev) => ({ ...prev, phone: e.target.value }))}
+                        required
+                      />
+                    </div>
+                    <div className="col-12 col-sm-6">
+                      <label className="form-label small fw-semibold text-obsidian">Operating City</label>
+                      <input
+                        type="text"
+                        className="form-control"
+                        value={editForm.city}
+                        onChange={(e) => setEditForm((prev) => ({ ...prev, city: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="form-label small fw-semibold text-obsidian">Email Address</label>
+                    <input
+                      type="email"
+                      className="form-control"
+                      value={editForm.email}
+                      onChange={(e) => setEditForm((prev) => ({ ...prev, email: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="modal-footer border-top">
+                  <button
+                    type="button"
+                    className="btn btn-light btn-sm"
+                    disabled={isSavingProfile}
+                    onClick={() => setIsEditModalOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-gold btn-sm fw-semibold"
+                    disabled={isSavingProfile || isLoadingSubcities || !editForm.subcityId || !isEditDirty}
+                  >
+                    {isSavingProfile ? 'Saving Profile...' : 'Save Profile'}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         </div>

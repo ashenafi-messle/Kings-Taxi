@@ -26,6 +26,14 @@ export class DriverService {
     }
     return [];
   }
+
+  static async getSubcitiesStrict(): Promise<SubcityOption[]> {
+    const res = await apiRequest<SubcityOption[]>('/subcities');
+    if (res.success && Array.isArray(res.data)) {
+      return res.data;
+    }
+    throw new Error(res.error || 'Unable to load operating subcities from backend.');
+  }
   /**
    * Retrieves paginated drivers from the central backend with filtering and search
    */
@@ -219,34 +227,22 @@ export class DriverService {
   }
 
   /**
-   * Updates driver profile
+   * Updates driver profile (including operating subcity)
    */
   static async updateDriver(id: string, updates: Partial<Driver>): Promise<Driver | null> {
-    try {
-      const res = await apiRequest<Driver>(`/admin/drivers/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
-      });
+    const res = await apiRequest<Driver>(`/admin/drivers/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    });
 
-      if (res.success && res.data) {
-        const index = fallbackDriversData.findIndex((d) => d.id === id);
-        if (index !== -1) fallbackDriversData[index] = res.data;
-        return res.data;
-      }
-    } catch (err) {
-      console.warn('[DriverService] API error on updateDriver:', err);
+    if (res.success && res.data) {
+      const index = fallbackDriversData.findIndex((d) => d.id === id);
+      if (index !== -1) fallbackDriversData[index] = res.data;
+      return res.data;
     }
 
-    const index = fallbackDriversData.findIndex((d) => d.id === id);
-    if (index === -1) return null;
-
-    fallbackDriversData[index] = {
-      ...fallbackDriversData[index],
-      ...updates,
-      updatedAt: new Date().toISOString(),
-    };
-    return fallbackDriversData[index];
+    throw new Error(res.error || 'Failed to update driver profile.');
   }
 
   /**
