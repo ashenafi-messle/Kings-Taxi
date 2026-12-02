@@ -1,5 +1,5 @@
 import { SafeAreaView } from 'react-native-safe-area-context';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -44,35 +44,39 @@ import {
   PrimaryButton,
   SecondaryButton,
   ConfirmationModal,
+  ErrorBoundary,
 } from '../../src/components';
 import { useRideStore, useAuthStore } from '../../src/stores';
-import { GONDAR_LOCATIONS, networkService, NetworkState, offlineGpsQueueService } from '../../src/services';
+import {
+  GONDAR_LOCATIONS,
+  LocationService,
+  networkService,
+  NetworkState,
+  offlineGpsQueueService,
+} from '../../src/services';
 import { passengerRideSocket } from '../../src/services/passengerRideSocket';
 import { formatETB } from '../../src/utils/currency';
 import { useTranslation } from '../../src/i18n';
 import { AddressLocation } from '../../src/types';
 
-export default function ActiveRideScreen() {
+function ActiveRideScreenContent() {
   const router = useRouter();
   const { t } = useTranslation(['transportation', 'common', 'navigation']);
   const user = useAuthStore((s) => s.user);
+  const authToken = useAuthStore((s) => s.token);
 
-  const {
-    currentRide,
-    activeTracking,
-    tripTrail,
-    plannedRoute,
-    destinationRevision,
-    journeyDistanceMeters,
-    journeyDurationSeconds,
-    finalFareBreakdown,
-    syncError,
-    syncRideState,
-    fetchTripRoute,
-    requestDestinationChange,
-    cancelRide,
-    resetRide,
-  } = useRideStore();
+  const currentRide = useRideStore((s) => s.currentRide);
+  const activeTracking = useRideStore((s) => s.activeTracking);
+  const tripTrail = useRideStore((s) => s.tripTrail);
+  const plannedRoute = useRideStore((s) => s.plannedRoute);
+  const journeyDistanceMeters = useRideStore((s) => s.journeyDistanceMeters);
+  const journeyDurationSeconds = useRideStore((s) => s.journeyDurationSeconds);
+  const finalFareBreakdown = useRideStore((s) => s.finalFareBreakdown);
+  const syncError = useRideStore((s) => s.syncError);
+  const syncRideState = useRideStore((s) => s.syncRideState);
+  const requestDestinationChange = useRideStore((s) => s.requestDestinationChange);
+  const cancelRide = useRideStore((s) => s.cancelRide);
+  const resetRide = useRideStore((s) => s.resetRide);
 
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [showDestinationModal, setShowDestinationModal] = useState(false);
@@ -81,13 +85,37 @@ export default function ActiveRideScreen() {
   const [revisionFeedback, setRevisionFeedback] = useState<string | null>(null);
   const [networkState, setNetworkState] = useState<NetworkState>(networkService.getNetworkState());
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(0);
+  const [locationPermissionGranted, setLocationPermissionGranted] = useState<boolean>(false);
+
+  // Request foreground location permission non-blockingly so MapLibre UserLocation never crashes
+  useEffect(() => {
+    let active = true;
+    LocationService.checkPermissions()
+      .then(async (perm) => {
+        if (!active) return;
+        if (perm.granted) {
+          setLocationPermissionGranted(true);
+          return;
+        }
+        if (perm.canAskAgain) {
+          const requested = await LocationService.requestPermissions();
+          if (active) setLocationPermissionGranted(Boolean(requested.granted));
+        }
+      })
+      .catch(() => {
+        if (active) setLocationPermissionGranted(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Recover active ride if user opens active screen without in-memory currentRide
   useEffect(() => {
     if (!currentRide?.id) {
       void syncRideState();
     }
-  }, [currentRide?.id]);
+  }, [currentRide?.id, syncRideState]);
 
   // Monitor network transitions & auto-sync offline queue
   useEffect(() => {
@@ -192,7 +220,7 @@ export default function ActiveRideScreen() {
       appStateSub.remove();
       clearInterval(interval);
     };
-  }, [currentRide?.id]);
+  }, [currentRide?.id, authToken]);
 
   // Android hardware back handler for active ride
   useEffect(() => {
@@ -229,6 +257,36 @@ export default function ActiveRideScreen() {
     return () => backSub.remove();
   }, [showCancelModal, showDestinationModal, currentRide, router]);
 
+  const pickupCoords = useMemo(
+    () => currentRide?.pickup?.coordinates || { latitude: 12.6074, longitude: 37.4589 },
+    [currentRide?.pickup?.coordinates?.latitude, currentRide?.pickup?.coordinates?.longitude]
+  );
+
+  const destinationCoords = useMemo(
+    () => currentRide?.destination?.coordinates,
+    [currentRide?.destination?.coordinates?.latitude, currentRide?.destination?.coordinates?.longitude]
+  );
+
+  const driverCoords = useMemo(() => {
+    if (
+      activeTracking?.lastLatitude !== undefined &&
+      activeTracking?.lastLongitude !== undefined &&
+      Number.isFinite(Number(activeTracking.lastLatitude)) &&
+      Number.isFinite(Number(activeTracking.lastLongitude))
+    ) {
+      return {
+        latitude: Number(activeTracking.lastLatitude),
+        longitude: Number(activeTracking.lastLongitude),
+      };
+    }
+    return currentRide?.driver?.currentLocation;
+  }, [
+    activeTracking?.lastLatitude,
+    activeTracking?.lastLongitude,
+    currentRide?.driver?.currentLocation?.latitude,
+    currentRide?.driver?.currentLocation?.longitude,
+  ]);
+
   // If no ride exists, render empty fallback
   if (!currentRide) {
     return (
@@ -251,6 +309,26 @@ export default function ActiveRideScreen() {
   }
 
   const { driver, status, pickup, destination, passengerContactPhone, subcityName } = currentRide;
+  const isTerminalStage = status === 'REJECTED' || status === 'EXPIRED' || status === 'CANCELLED';
+  const isWaitingStage =
+    status === 'DRAFT' ||
+    status === 'WAITING_FOR_DRIVER' ||
+    status === 'REQUESTED' ||
+    status === 'SEARCHING_DRIVER';
+  const isTripActiveStage = status === 'TRIP_STARTED' || status === 'IN_PROGRESS';
+  const isDriverMatchedStage =
+    status === 'DRIVER_ASSIGNED' ||
+    status === 'DRIVER_APPROVED' ||
+    status === 'DRIVER_ARRIVING' ||
+    status === 'VEHICLE_SELECTED' ||
+    status === 'DRIVER_ARRIVED' ||
+    isTripActiveStage;
+  const isTripCompletedStage =
+    status === 'TRIP_COMPLETED' ||
+    status === 'AWAITING_PAYMENT' ||
+    status === 'PAYMENT_PENDING' ||
+    status === 'PAYMENT_FAILED';
+  const isPaymentDoneStage = status === 'PAYMENT_COMPLETED';
 
   const handleConfirmCancel = async () => {
     setShowCancelModal(false);
@@ -390,7 +468,7 @@ export default function ActiveRideScreen() {
         )}
 
         {/* GPS Interruption Warning Banner */}
-        {isGpsInterrupted && status === 'TRIP_STARTED' && (
+        {isGpsInterrupted && isTripActiveStage && (
           <View style={styles.interruptionBanner}>
             <AlertTriangle size={18} color="#B45309" />
             <View style={styles.interruptionTextContainer}>
@@ -405,7 +483,7 @@ export default function ActiveRideScreen() {
         {/* =========================================================================
             TERMINAL REQUEST STATES: REJECTED / EXPIRED / CANCELLED
            ========================================================================= */}
-        {(status === 'REJECTED' || status === 'EXPIRED' || status === 'CANCELLED') && (
+        {isTerminalStage && (
           <View style={styles.waitingCard}>
             <View style={styles.pulseContainer}>
               <XCircle size={40} color={theme.colors.danger} />
@@ -438,7 +516,7 @@ export default function ActiveRideScreen() {
         {/* =========================================================================
             STAGE 1: WAITING FOR DRIVER APPROVAL
            ========================================================================= */}
-        {(status === 'WAITING_FOR_DRIVER' || status === 'REQUESTED' || status === 'SEARCHING_DRIVER') && (
+        {isWaitingStage && (
           <View style={styles.waitingCard}>
             <View style={styles.pulseContainer}>
               <ActivityIndicator size="large" color={theme.colors.primaryDark} />
@@ -473,23 +551,16 @@ export default function ActiveRideScreen() {
         {/* =========================================================================
             STAGE 2, 3 & 4: DRIVER APPROVED, ARRIVING, ARRIVED, OR JOURNEY IN PROGRESS
            ========================================================================= */}
-        {(status === 'DRIVER_APPROVED' ||
-          status === 'DRIVER_ARRIVING' ||
-          status === 'VEHICLE_SELECTED' ||
-          status === 'DRIVER_ARRIVED' ||
-          status === 'TRIP_STARTED') && (
+        {isDriverMatchedStage && (
             <>
               {/* Interactive GPS Map (Driver Authoritative Source • Cached 2D Support) */}
               <InteractiveMap
-                pickupCoords={pickup?.coordinates || { latitude: 12.6074, longitude: 37.4589 }}
-                destinationCoords={destination?.coordinates}
-                driverCoords={
-                  activeTracking?.lastLatitude && activeTracking?.lastLongitude
-                    ? { latitude: activeTracking.lastLatitude, longitude: activeTracking.lastLongitude }
-                    : driver?.currentLocation
-                }
+                pickupCoords={pickupCoords}
+                destinationCoords={destinationCoords}
+                driverCoords={driverCoords}
                 trail={tripTrail}
                 plannedRoute={plannedRoute?.coordinates}
+                permissionGranted={locationPermissionGranted}
                 isOffline={!networkState.isInternetReachable}
                 cachedRegionName="Gondar City"
                 height={240}
@@ -502,7 +573,7 @@ export default function ActiveRideScreen() {
                   <View style={styles.arrivalStatusLeft}>
                     {status === 'DRIVER_ARRIVED' ? (
                       <CheckCircle size={22} color={theme.colors.success} />
-                    ) : status === 'TRIP_STARTED' ? (
+                    ) : isTripActiveStage ? (
                       <Navigation size={22} color={theme.colors.primaryDark} />
                     ) : (
                       <Car size={22} color={theme.colors.primaryDark} />
@@ -511,19 +582,21 @@ export default function ActiveRideScreen() {
                       <Text style={styles.arrivalStatusTitle}>
                         {status === 'DRIVER_ARRIVED'
                           ? 'Driver Arrived at Pickup!'
-                          : status === 'TRIP_STARTED'
+                          : isTripActiveStage
                             ? 'Journey in Progress • Live GPS'
-                            : status === 'DRIVER_APPROVED'
+                            : status === 'DRIVER_APPROVED' || status === 'DRIVER_ASSIGNED'
                               ? 'Driver Approved • Heading to Pickup'
                               : 'Driver is Heading to You'}
                       </Text>
                       <Text style={styles.arrivalStatusSubtitle}>
                         {status === 'DRIVER_ARRIVED'
                           ? 'Please meet your driver and board the vehicle'
-                          : status === 'TRIP_STARTED'
-                            ? networkState.isInternetReachable
-                              ? 'Authoritative tracking via driver GPS terminal'
-                              : 'Network offline: GNSS recording to local SQLite queue'
+                          : isTripActiveStage
+                            ? !driverCoords
+                              ? 'Waiting for first live GPS coordinate from driver...'
+                              : networkState.isInternetReachable
+                                ? 'Authoritative tracking via driver GPS terminal'
+                                : 'Network offline: GNSS recording to local SQLite queue'
                             : 'Estimated arrival in 3-5 minutes'}
                       </Text>
                     </View>
@@ -551,7 +624,7 @@ export default function ActiveRideScreen() {
                 )}
 
                 {/* Live Telematics Metrics (Distance, Duration & Connectivity) */}
-                {status === 'TRIP_STARTED' && (
+                {isTripActiveStage && (
                   <View style={styles.telematicsGrid}>
                     <View style={styles.telemetricBox}>
                       <Compass size={18} color={theme.colors.primaryDark} />
@@ -594,12 +667,14 @@ export default function ActiveRideScreen() {
                 )}
 
                 {/* Simulation buttons for fast demonstration */}
-                {status === 'TRIP_STARTED' && (
+                {isTripActiveStage && (
                   <View style={styles.networkSimContainer}>
                     <Text style={styles.networkSimTitle}>
-                      Live GPS tracking is active and synchronized with your driver.
+                      {driverCoords
+                        ? 'Live GPS tracking is active and synchronized with your driver.'
+                        : 'Trip started — waiting for initial driver GPS fix.'}
                     </Text>
-                    {plannedRoute ? (
+                    {plannedRoute && Number.isFinite(plannedRoute.plannedDistanceMeters) ? (
                       <Text style={[styles.networkSimTitle, { marginTop: 4, color: '#2563EB' }]}>
                         Planned Road Route: {(plannedRoute.plannedDistanceMeters / 1000).toFixed(2)} km
                         {plannedRoute.estimatedDurationSeconds > 0
@@ -616,7 +691,7 @@ export default function ActiveRideScreen() {
         {/* =========================================================================
             STAGE 5: TRIP COMPLETED -> DYNAMIC FARE CHECKOUT
            ========================================================================= */}
-        {status === 'TRIP_COMPLETED' && (
+        {isTripCompletedStage && (
           <View style={styles.completedCard}>
             <View style={styles.completedHeader}>
               <CheckCircle size={32} color={theme.colors.success} />
@@ -674,7 +749,7 @@ export default function ActiveRideScreen() {
         {/* =========================================================================
             STAGE 6: PAYMENT COMPLETED
            ========================================================================= */}
-        {status === 'PAYMENT_COMPLETED' && (
+        {isPaymentDoneStage && (
           <View style={styles.completedCard}>
             <CheckCircle size={48} color={theme.colors.success} />
             <Text style={styles.completedTitle}>Payment Confirmed!</Text>
@@ -693,6 +768,26 @@ export default function ActiveRideScreen() {
             />
           </View>
         )}
+
+        {/* Fallback if status is unrecognized so screen never renders blank white */}
+        {!isTerminalStage &&
+          !isWaitingStage &&
+          !isDriverMatchedStage &&
+          !isTripCompletedStage &&
+          !isPaymentDoneStage && (
+            <View style={styles.waitingCard}>
+              <ActivityIndicator size="large" color={theme.colors.primaryDark} />
+              <Text style={styles.waitingTitle}>Synchronizing Ride State</Text>
+              <Text style={styles.waitingSubtitle}>
+                Refreshing your live trip status from Kings Taxi servers...
+              </Text>
+              <PrimaryButton
+                title="Refresh Trip Status"
+                onPress={() => syncRideState(currentRide.id)}
+                style={{ width: '100%', marginTop: theme.spacing.md }}
+              />
+            </View>
+          )}
       </ScrollView>
 
       {/* Cancel Confirmation Modal */}
@@ -707,6 +802,19 @@ export default function ActiveRideScreen() {
         isDestructive
       />
     </SafeAreaView>
+  );
+}
+
+export default function ActiveRideScreen() {
+  const handleRecoverActiveRide = () => {
+    const rideId = useRideStore.getState().currentRide?.id;
+    void useRideStore.getState().syncRideState(rideId).catch(() => null);
+  };
+
+  return (
+    <ErrorBoundary onReset={handleRecoverActiveRide}>
+      <ActiveRideScreenContent />
+    </ErrorBoundary>
   );
 }
 

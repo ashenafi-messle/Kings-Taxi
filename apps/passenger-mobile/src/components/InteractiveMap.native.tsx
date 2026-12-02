@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Component, ErrorInfo, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import {
   Camera,
@@ -13,10 +13,76 @@ import { Car, Crosshair, MapPin, RefreshCw, WifiOff } from 'lucide-react-native'
 import { InteractiveMapProps } from './InteractiveMap';
 import { theme } from '../theme';
 import { apiFetch } from '../config/api';
+import { LocationService } from '../services/location.service';
+import { LocationCoordinates } from '../types';
 
 const DEFAULT_MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
-const DEFAULT_GONDAR_COORDS = { latitude: 12.6074, longitude: 37.4589 };
+const DEFAULT_GONDAR_COORDS: LocationCoordinates = { latitude: 12.6074, longitude: 37.4589 };
 let cachedMapStyleUrl: string | null = null;
+
+export function isValidMapCoordinate(coord?: Partial<LocationCoordinates> | null): coord is LocationCoordinates {
+  if (!coord) return false;
+  const lat = Number(coord.latitude);
+  const lon = Number(coord.longitude);
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180 &&
+    !(lat === 0 && lon === 0)
+  );
+}
+
+interface MapBoundaryProps {
+  height: number;
+  style?: InteractiveMapProps['style'];
+  onRetry: () => void;
+  children: ReactNode;
+}
+
+interface MapBoundaryState {
+  hasError: boolean;
+}
+
+class MapNativeErrorBoundary extends Component<MapBoundaryProps, MapBoundaryState> {
+  public state: MapBoundaryState = { hasError: false };
+
+  public static getDerivedStateFromError(): MapBoundaryState {
+    return { hasError: true };
+  }
+
+  public componentDidCatch(error: Error, info: ErrorInfo) {
+    console.warn('[InteractiveMap.native] Caught MapLibre render error:', error?.message, info?.componentStack);
+  }
+
+  public render() {
+    if (this.state.hasError) {
+      return (
+        <View style={[styles.container, styles.errorBox, { height: this.props.height }, this.props.style]}>
+          <Text style={styles.errorTitle}>Map Temporarily Unavailable</Text>
+          <Text style={styles.errorSubtitle}>
+            Live ride tracking continues below. Tap retry to reload the map view.
+          </Text>
+          <TouchableOpacity
+            onPress={() => {
+              this.setState({ hasError: false });
+              this.props.onRetry();
+            }}
+            style={styles.retryBtn}
+            activeOpacity={0.8}
+          >
+            <RefreshCw size={14} color="#FFFFFF" />
+            <Text style={styles.retryBtnText}>Retry Map</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    return this.props.children;
+  }
+}
 
 const InteractiveMapInner: React.FC<InteractiveMapProps> = ({
   pickupCoords,
@@ -24,6 +90,7 @@ const InteractiveMapInner: React.FC<InteractiveMapProps> = ({
   driverCoords,
   trail,
   plannedRoute,
+  permissionGranted,
   height = 240,
   style,
   isOffline = false,
@@ -34,8 +101,39 @@ const InteractiveMapInner: React.FC<InteractiveMapProps> = ({
   const [isLoadingMap, setIsLoadingMap] = useState(!cachedMapStyleUrl);
   const [mapError, setMapError] = useState(false);
   const [mapRetryKey, setMapRetryKey] = useState(0);
+  const [hasLocationPermission, setHasLocationPermission] = useState<boolean>(
+    permissionGranted === true
+  );
 
-  const center = driverCoords || pickupCoords || destinationCoords || DEFAULT_GONDAR_COORDS;
+  const safePickupCoords = isValidMapCoordinate(pickupCoords)
+    ? { latitude: Number(pickupCoords.latitude), longitude: Number(pickupCoords.longitude) }
+    : null;
+  const safeDestinationCoords = isValidMapCoordinate(destinationCoords)
+    ? { latitude: Number(destinationCoords.latitude), longitude: Number(destinationCoords.longitude) }
+    : null;
+  const safeDriverCoords = isValidMapCoordinate(driverCoords)
+    ? { latitude: Number(driverCoords.latitude), longitude: Number(driverCoords.longitude) }
+    : null;
+
+  const center = safeDriverCoords || safePickupCoords || safeDestinationCoords || DEFAULT_GONDAR_COORDS;
+
+  useEffect(() => {
+    let active = true;
+    if (permissionGranted === false) {
+      setHasLocationPermission(false);
+      return;
+    }
+    LocationService.checkPermissions()
+      .then((res) => {
+        if (active) setHasLocationPermission(Boolean(res.granted));
+      })
+      .catch(() => {
+        if (active) setHasLocationPermission(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [permissionGranted]);
 
   useEffect(() => {
     if (cachedMapStyleUrl) return;
@@ -56,54 +154,67 @@ const InteractiveMapInner: React.FC<InteractiveMapProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!driverCoords || !cameraRef.current) return;
+    if (!safeDriverCoords || !cameraRef.current) return;
     const now = Date.now();
     const prev = lastCameraRef.current;
     const movedEnough =
       !prev ||
-      Math.abs(prev.lat - driverCoords.latitude) >= 0.00015 ||
-      Math.abs(prev.lon - driverCoords.longitude) >= 0.00015;
+      Math.abs(prev.lat - safeDriverCoords.latitude) >= 0.00015 ||
+      Math.abs(prev.lon - safeDriverCoords.longitude) >= 0.00015;
     const elapsedEnough = !prev || now - prev.ts >= 1500;
     if (!movedEnough || !elapsedEnough) return;
 
-    lastCameraRef.current = { lat: driverCoords.latitude, lon: driverCoords.longitude, ts: now };
-    cameraRef.current.setCamera({
-      centerCoordinate: [driverCoords.longitude, driverCoords.latitude],
-      zoomLevel: 14,
-      animationDuration: 450,
-    });
-  }, [driverCoords?.latitude, driverCoords?.longitude]);
+    lastCameraRef.current = { lat: safeDriverCoords.latitude, lon: safeDriverCoords.longitude, ts: now };
+    try {
+      cameraRef.current.setCamera({
+        centerCoordinate: [safeDriverCoords.longitude, safeDriverCoords.latitude],
+        zoomLevel: 14,
+        animationDuration: 450,
+      });
+    } catch {
+      // Non-fatal camera update error
+    }
+  }, [safeDriverCoords?.latitude, safeDriverCoords?.longitude]);
 
   const plannedRouteGeoJson = useMemo(() => {
-    if (!plannedRoute || plannedRoute.length < 2) return null;
+    if (!Array.isArray(plannedRoute)) return null;
+    const validPts = plannedRoute.filter(isValidMapCoordinate);
+    if (validPts.length < 2) return null;
     return {
       type: 'Feature' as const,
       properties: {},
       geometry: {
         type: 'LineString' as const,
-        coordinates: plannedRoute.map((pt) => [pt.longitude, pt.latitude]),
+        coordinates: validPts.map((pt) => [Number(pt.longitude), Number(pt.latitude)]),
       },
     };
   }, [plannedRoute]);
 
   const trailGeoJson = useMemo(() => {
-    if (!trail || trail.length < 2) return null;
+    if (!Array.isArray(trail)) return null;
+    const validPts = trail.filter(isValidMapCoordinate);
+    if (validPts.length < 2) return null;
     return {
       type: 'Feature' as const,
       properties: {},
       geometry: {
         type: 'LineString' as const,
-        coordinates: trail.map((pt) => [pt.longitude, pt.latitude]),
+        coordinates: validPts.map((pt) => [Number(pt.longitude), Number(pt.latitude)]),
       },
     };
   }, [trail]);
 
   const handleRecenter = () => {
-    cameraRef.current?.setCamera({
-      centerCoordinate: [center.longitude, center.latitude],
-      zoomLevel: 14,
-      animationDuration: 350,
-    });
+    if (!isValidMapCoordinate(center)) return;
+    try {
+      cameraRef.current?.setCamera({
+        centerCoordinate: [center.longitude, center.latitude],
+        zoomLevel: 14,
+        animationDuration: 350,
+      });
+    } catch {
+      // Non-fatal camera recenter error
+    }
   };
 
   if (mapError) {
@@ -128,107 +239,117 @@ const InteractiveMapInner: React.FC<InteractiveMapProps> = ({
   }
 
   return (
-    <View style={[styles.container, { height }, style]}>
-      <MapView
-        key={mapRetryKey}
-        style={StyleSheet.absoluteFillObject}
-        mapStyle={mapStyleUrl}
-        attributionEnabled={true}
-        logoEnabled={false}
-        compassEnabled={false}
-        onDidFinishLoadingMap={() => setIsLoadingMap(false)}
-        onDidFailLoadingMap={() => {
-          setIsLoadingMap(false);
-          setMapError(true);
-        }}
-      >
-        <Camera
-          ref={cameraRef}
-          defaultSettings={{
-            centerCoordinate: [center.longitude, center.latitude],
-            zoomLevel: 13.5,
+    <MapNativeErrorBoundary
+      height={height}
+      style={style}
+      onRetry={() => {
+        setMapError(false);
+        setIsLoadingMap(true);
+        setMapRetryKey((k) => k + 1);
+      }}
+    >
+      <View style={[styles.container, { height }, style]}>
+        <MapView
+          key={mapRetryKey}
+          style={StyleSheet.absoluteFillObject}
+          mapStyle={mapStyleUrl}
+          attributionEnabled={true}
+          logoEnabled={false}
+          compassEnabled={false}
+          onDidFinishLoadingMap={() => setIsLoadingMap(false)}
+          onDidFailLoadingMap={() => {
+            setIsLoadingMap(false);
+            setMapError(true);
           }}
-        />
+        >
+          <Camera
+            ref={cameraRef}
+            defaultSettings={{
+              centerCoordinate: [center.longitude, center.latitude],
+              zoomLevel: 13.5,
+            }}
+          />
 
-        <UserLocation visible={true} />
+          {hasLocationPermission && <UserLocation visible={true} />}
 
-        {plannedRouteGeoJson && (
-          <ShapeSource id="passengerPlannedRouteSource" shape={plannedRouteGeoJson}>
-            <LineLayer
-              id="passengerPlannedRouteLayer"
-              style={{
-                lineColor: '#2563EB',
-                lineWidth: 4,
-                lineDasharray: [2, 1.5],
-                lineCap: 'round',
-                lineJoin: 'round',
-              }}
-            />
-          </ShapeSource>
+          {plannedRouteGeoJson && (
+            <ShapeSource id="passengerPlannedRouteSource" shape={plannedRouteGeoJson}>
+              <LineLayer
+                id="passengerPlannedRouteLayer"
+                style={{
+                  lineColor: '#2563EB',
+                  lineWidth: 4,
+                  lineDasharray: [2, 1.5],
+                  lineCap: 'round',
+                  lineJoin: 'round',
+                }}
+              />
+            </ShapeSource>
+          )}
+
+          {trailGeoJson && (
+            <ShapeSource id="passengerGpsTrailSource" shape={trailGeoJson}>
+              <LineLayer
+                id="passengerGpsTrailLayer"
+                style={{
+                  lineColor: '#111111',
+                  lineWidth: 4.5,
+                  lineCap: 'round',
+                  lineJoin: 'round',
+                }}
+              />
+            </ShapeSource>
+          )}
+
+          {safePickupCoords && (
+            <MarkerView coordinate={[safePickupCoords.longitude, safePickupCoords.latitude]}>
+              <View style={[styles.pinBubble, { backgroundColor: '#15803D' }]}>
+                <MapPin size={14} color="#FFFFFF" />
+              </View>
+            </MarkerView>
+          )}
+
+          {safeDestinationCoords && (
+            <MarkerView coordinate={[safeDestinationCoords.longitude, safeDestinationCoords.latitude]}>
+              <View style={[styles.pinBubble, { backgroundColor: '#B45309' }]}>
+                <MapPin size={14} color="#FFFFFF" />
+              </View>
+            </MarkerView>
+          )}
+
+          {safeDriverCoords && (
+            <MarkerView coordinate={[safeDriverCoords.longitude, safeDriverCoords.latitude]}>
+              <View style={styles.driverPin}>
+                <Car size={15} color="#FFFFFF" />
+              </View>
+            </MarkerView>
+          )}
+        </MapView>
+
+        {isLoadingMap && (
+          <View style={styles.loadingOverlay} pointerEvents="none">
+            <ActivityIndicator size="small" color={theme.colors.primaryDark} />
+          </View>
         )}
 
-        {trailGeoJson && (
-          <ShapeSource id="passengerGpsTrailSource" shape={trailGeoJson}>
-            <LineLayer
-              id="passengerGpsTrailLayer"
-              style={{
-                lineColor: '#111111',
-                lineWidth: 4.5,
-                lineCap: 'round',
-                lineJoin: 'round',
-              }}
-            />
-          </ShapeSource>
-        )}
+        <View style={styles.overlayTop}>
+          <View style={[styles.badge, isOffline && styles.badgeOffline]}>
+            {isOffline ? <WifiOff size={12} color="#B45309" /> : <View style={styles.liveDot} />}
+            <Text style={[styles.badgeText, isOffline && styles.badgeTextOffline]}>
+              {isOffline ? 'OFFLINE • LAST KNOWN GPS' : 'OPENFREEMAP • LIVE GPS'}
+            </Text>
+          </View>
 
-        {pickupCoords && (
-          <MarkerView coordinate={[pickupCoords.longitude, pickupCoords.latitude]}>
-            <View style={[styles.pinBubble, { backgroundColor: '#15803D' }]}>
-              <MapPin size={14} color="#FFFFFF" />
-            </View>
-          </MarkerView>
-        )}
-
-        {destinationCoords && (
-          <MarkerView coordinate={[destinationCoords.longitude, destinationCoords.latitude]}>
-            <View style={[styles.pinBubble, { backgroundColor: '#B45309' }]}>
-              <MapPin size={14} color="#FFFFFF" />
-            </View>
-          </MarkerView>
-        )}
-
-        {driverCoords && (
-          <MarkerView coordinate={[driverCoords.longitude, driverCoords.latitude]}>
-            <View style={styles.driverPin}>
-              <Car size={15} color="#FFFFFF" />
-            </View>
-          </MarkerView>
-        )}
-      </MapView>
-
-      {isLoadingMap && (
-        <View style={styles.loadingOverlay} pointerEvents="none">
-          <ActivityIndicator size="small" color={theme.colors.primaryDark} />
+          <TouchableOpacity onPress={handleRecenter} style={styles.recenterBtn} activeOpacity={0.8}>
+            <Crosshair size={16} color={theme.colors.primaryDark} />
+          </TouchableOpacity>
         </View>
-      )}
 
-      <View style={styles.overlayTop}>
-        <View style={[styles.badge, isOffline && styles.badgeOffline]}>
-          {isOffline ? <WifiOff size={12} color="#B45309" /> : <View style={styles.liveDot} />}
-          <Text style={[styles.badgeText, isOffline && styles.badgeTextOffline]}>
-            {isOffline ? 'OFFLINE • LAST KNOWN GPS' : 'OPENFREEMAP • LIVE GPS'}
-          </Text>
+        <View style={styles.attributionPill} pointerEvents="none">
+          <Text style={styles.attributionText}>© OpenFreeMap • OpenStreetMap</Text>
         </View>
-
-        <TouchableOpacity onPress={handleRecenter} style={styles.recenterBtn} activeOpacity={0.8}>
-          <Crosshair size={16} color={theme.colors.primaryDark} />
-        </TouchableOpacity>
       </View>
-
-      <View style={styles.attributionPill} pointerEvents="none">
-        <Text style={styles.attributionText}>© OpenFreeMap • OpenStreetMap</Text>
-      </View>
-    </View>
+    </MapNativeErrorBoundary>
   );
 };
 

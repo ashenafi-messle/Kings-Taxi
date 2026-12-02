@@ -49,7 +49,9 @@ class PassengerRideSocketService {
       const socketUrl = resolvePassengerSocketUrl();
       this.socket = io(socketUrl, {
         path: '/socket.io',
-        auth: { token },
+        auth: (cb) => {
+          cb({ token: useAuthStore.getState().token || '' });
+        },
         transports: ['websocket', 'polling'],
         reconnection: true,
         reconnectionDelay: 1500,

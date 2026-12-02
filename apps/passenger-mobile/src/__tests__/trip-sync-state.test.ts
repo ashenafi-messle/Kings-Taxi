@@ -133,4 +133,76 @@ describe('Passenger Trip Synchronization & Status Mapping', () => {
     expect(useRideStore.getState().currentRide?.status).toBe('TRIP_COMPLETED');
     expect(useRideStore.getState().currentRide?.finalPrice).toBe(220);
   });
+
+  it('rejects invalid or NaN GPS coordinates without corrupting tripTrail or activeTracking', () => {
+    useRideStore.setState({
+      currentRide: {
+        id: 'ride-gps-guard',
+        status: 'TRIP_STARTED',
+        pickup: { id: 'p1', title: 'Maraki', address: 'Maraki', coordinates: { latitude: 12.6074, longitude: 37.4589 }, city: 'Gondar' },
+        destination: { id: 'd1', title: 'Fasil Ghebbi', address: 'Fasil Ghebbi', coordinates: { latitude: 12.615, longitude: 37.469 }, city: 'Gondar' },
+        vehicleCategory: 'comfort',
+        distanceKm: 0,
+        estimatedDurationMins: 0,
+        createdAt: '2026-11-29T14:55:00.000Z',
+      },
+      tripTrail: [],
+      activeTracking: null,
+    });
+
+    useRideStore.getState().applyTripLocationUpdate({
+      rideId: 'ride-gps-guard',
+      latitude: Number.NaN,
+      longitude: 37.46,
+    });
+    useRideStore.getState().applyTripLocationUpdate({
+      rideId: 'ride-gps-guard',
+      latitude: 0,
+      longitude: 0,
+    });
+
+    expect(useRideStore.getState().tripTrail).toHaveLength(0);
+    expect(useRideStore.getState().activeTracking).toBeNull();
+
+    useRideStore.getState().applyTripLocationUpdate({
+      rideId: 'ride-gps-guard',
+      latitude: 12.61,
+      longitude: 37.462,
+      distanceMeters: 250,
+    });
+
+    expect(useRideStore.getState().tripTrail).toHaveLength(1);
+    expect(useRideStore.getState().activeTracking?.lastLatitude).toBe(12.61);
+  });
+
+  it('keeps Android release config, MapLibre error boundary, and active ride error recovery intact', () => {
+    const fs = require('fs');
+    const path = require('path');
+
+    const appJson = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../../app.json'), 'utf8')
+    );
+    const buildProps = appJson.expo.plugins.find(
+      (p: any) => Array.isArray(p) && p[0] === 'expo-build-properties'
+    );
+    expect(buildProps[1].android.enableProguardInReleaseBuilds).toBe(false);
+    expect(buildProps[1].android.enableShrinkResourcesInReleaseBuilds).toBe(false);
+    expect(buildProps[1].android.extraProguardRules).toContain('org.maplibre.**');
+
+    const mapNativeSrc = fs.readFileSync(
+      path.resolve(__dirname, '../components/InteractiveMap.native.tsx'),
+      'utf8'
+    );
+    expect(mapNativeSrc).toContain('MapNativeErrorBoundary');
+    expect(mapNativeSrc).toContain('isValidMapCoordinate');
+    expect(mapNativeSrc).toContain('hasLocationPermission && <UserLocation');
+
+    const activeSrc = fs.readFileSync(
+      path.resolve(__dirname, '../../app/rides/active.tsx'),
+      'utf8'
+    );
+    expect(activeSrc).toContain('isTripActiveStage');
+    expect(activeSrc).toContain("status === 'IN_PROGRESS'");
+    expect(activeSrc).toContain('ErrorBoundary');
+  });
 });

@@ -1,6 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
-import { Stack } from 'expo-router';
+import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -21,7 +21,14 @@ const queryClient = new QueryClient({
 });
 
 export default function RootLayout() {
+  const router = useRouter();
+  const pathname = usePathname();
   const initSettings = useSettingsStore((state) => state.initSettings);
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const token = useAuthStore((state) => state.token);
+  const currentRideId = useRideStore((state) => state.currentRide?.id);
+  const currentRideStatus = useRideStore((state) => state.currentRide?.status);
+  const lastAutoNavRideRef = useRef<string | null>(null);
 
   useEffect(() => {
     initSettings().catch((err) => {
@@ -39,6 +46,25 @@ export default function RootLayout() {
     });
     return () => sub.remove();
   }, [initSettings]);
+
+  // Restore active trip screen automatically if a trip is started while passenger is on another screen
+  useEffect(() => {
+    if (!isAuthenticated || !token) return;
+    useRideStore.getState().syncRideState().catch(() => null);
+  }, [isAuthenticated, token]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !token || !currentRideId) return;
+    const isStarted = currentRideStatus === 'TRIP_STARTED' || currentRideStatus === 'IN_PROGRESS';
+    if (!isStarted) return;
+    if (pathname === '/rides/active' || pathname === '/payments/checkout' || pathname === '/rides/receipt') {
+      return;
+    }
+    const navKey = `${currentRideId}:${currentRideStatus}`;
+    if (lastAutoNavRideRef.current === navKey) return;
+    lastAutoNavRideRef.current = navKey;
+    router.replace('/rides/active');
+  }, [isAuthenticated, token, currentRideId, currentRideStatus, pathname, router]);
 
   // Web accessibility focus guard: prevents "Blocked aria-hidden on an element because its descendant retained focus"
   useEffect(() => {
