@@ -84,6 +84,61 @@ describe('Phase 2: Real GPS Tracking, Trip Start/End & Live Synchronization', ()
   });
 
   describe('startJourney', () => {
+    it('starts without initial GPS and represents the ride as waiting for GPS', async () => {
+      mockPrisma.booking.findUnique
+        .mockResolvedValueOnce({
+          id: RIDE_ID,
+          bookingReference: 'KT-101',
+          passengerId: PASSENGER_ID,
+          driverId: DRIVER_ID,
+          vehicleId: 'veh-1',
+          bookingStatus: BookingStatus.DRIVER_ASSIGNED,
+          pickupLocation: 'Maraki',
+          destinationLocation: 'Fasil',
+          pickupLatitude: 12.6074,
+          pickupLongitude: 37.4589,
+          destinationLatitude: 12.615,
+          destinationLongitude: 37.469,
+          vehicle: { vehicleType: VehicleType.STANDARD_SEDAN },
+          subcity: { id: 'sub-1', name: 'Maraki' },
+          trip: null,
+          trackingSession: null,
+        })
+        .mockResolvedValueOnce({
+          id: RIDE_ID,
+          bookingReference: 'KT-101',
+          bookingStatus: BookingStatus.TRIP_STARTED,
+          trackingSession: null,
+          trip: { id: 'trip-1', tripStatus: TripStatus.IN_TRANSIT },
+          driver: { id: DRIVER_ID, fullName: 'Abebe', profileImage: null, rating: 4.9 },
+          vehicle: null,
+        });
+      mockPrisma.driver.findFirst.mockResolvedValue({
+        id: DRIVER_ID,
+        accountStatus: AccountStatus.ACTIVE,
+        verificationStatus: DriverVerificationStatus.APPROVED,
+        subcities: [],
+      });
+      mockPrisma.tripFareSnapshot.upsert.mockResolvedValue({ id: 'fare-1' });
+      mockPrisma.tripTrackingSession.upsert.mockResolvedValue({ id: SESSION_ID });
+      mockPrisma.booking.update.mockResolvedValue({});
+      mockPrisma.trip.upsert.mockResolvedValue({ id: 'trip-1' });
+      mockPrisma.driver.update.mockResolvedValue({});
+      mockPrisma.auditLog.create.mockResolvedValue({});
+
+      await tripService.startJourney(RIDE_ID, DRIVER_ID, null);
+
+      expect(mockPrisma.tripLocationSample.create).not.toHaveBeenCalled();
+      expect(mockRoomEmit).toHaveBeenCalledWith(
+        'liveRide:started',
+        expect.objectContaining({
+          rideId: RIDE_ID,
+          latestLocation: null,
+          locationFreshness: 'NO_GPS_YET',
+        })
+      );
+    });
+
     it('rejects invalid GPS coordinates before touching the database', async () => {
       await expect(
         tripService.startJourney(RIDE_ID, DRIVER_ID, { latitude: 150, longitude: 37.45 })
@@ -194,6 +249,7 @@ describe('Phase 2: Real GPS Tracking, Trip Start/End & Live Synchronization', ()
       mockPrisma.booking.findUnique.mockResolvedValue({
         id: RIDE_ID,
         passengerId: PASSENGER_ID,
+        bookingStatus: BookingStatus.TRIP_STARTED,
         fareSnapshot: {
           baseFare: 100,
           perKilometreRate: 25,

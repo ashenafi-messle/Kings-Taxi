@@ -53,10 +53,13 @@ export class TripService {
   async startJourney(
     rideId: string,
     driverId: string,
-    initialLocation: { latitude: number; longitude: number; accuracy?: number }
+    initialLocation?: { latitude: number; longitude: number; accuracy?: number } | null
   ) {
-    if (!isValidCoordinate(initialLocation?.latitude, initialLocation?.longitude)) {
-      throw new Error('INVALID_COORDINATES: Valid GPS latitude and longitude are required to start trip');
+    if (
+      initialLocation &&
+      !isValidCoordinate(initialLocation.latitude, initialLocation.longitude)
+    ) {
+      throw new Error('INVALID_COORDINATES: Valid GPS latitude and longitude are required');
     }
 
     const [booking, driver] = await Promise.all([
@@ -94,6 +97,21 @@ export class TripService {
     }
 
     if (booking.bookingStatus === BookingStatus.TRIP_STARTED) {
+      const existingLatitude = booking.trackingSession?.lastLatitude;
+      const existingLongitude = booking.trackingSession?.lastLongitude;
+      const idempotentCoord =
+        isValidCoordinate(existingLatitude, existingLongitude)
+          ? { latitude: existingLatitude, longitude: existingLongitude }
+          : initialLocation
+            ? { latitude: initialLocation.latitude, longitude: initialLocation.longitude }
+            : null;
+      const idempotentLocation = idempotentCoord
+        ? {
+            ...idempotentCoord,
+            accuracy: initialLocation?.accuracy ?? 5.0,
+            updatedAt: (booking.trackingSession?.lastValidLocationAt || new Date()).toISOString(),
+          }
+        : null;
       const idempotentPayload = {
         rideId: booking.id,
         tripId: booking.trip?.id || null,
@@ -105,12 +123,7 @@ export class TripService {
           booking.trip?.startLatitude != null && booking.trip?.startLongitude != null
             ? { latitude: booking.trip.startLatitude, longitude: booking.trip.startLongitude }
             : initialLocation,
-        latestLocation: {
-          latitude: booking.trackingSession?.lastLatitude ?? initialLocation.latitude,
-          longitude: booking.trackingSession?.lastLongitude ?? initialLocation.longitude,
-          accuracy: initialLocation.accuracy ?? 5.0,
-          updatedAt: (booking.trackingSession?.lastValidLocationAt || new Date()).toISOString(),
-        },
+        latestLocation: idempotentLocation,
         distanceMeters: booking.trackingSession?.officialDistanceMeters ?? 0,
         durationSeconds: 0,
         stateVersion: Date.now(),
@@ -120,7 +133,12 @@ export class TripService {
       return booking;
     }
 
-    if (booking.bookingStatus !== BookingStatus.REQUESTED && booking.bookingStatus !== BookingStatus.DRIVER_ASSIGNED) {
+    if (
+      booking.bookingStatus !== BookingStatus.REQUESTED &&
+      booking.bookingStatus !== BookingStatus.DRIVER_ASSIGNED &&
+      booking.bookingStatus !== BookingStatus.DRIVER_ARRIVING &&
+      booking.bookingStatus !== BookingStatus.DRIVER_ARRIVED
+    ) {
       throw new Error(`CANNOT_START: Cannot start ride in status ${booking.bookingStatus}`);
     }
 
@@ -153,9 +171,9 @@ export class TripService {
           status: TrackingSessionStatus.ACTIVE,
           trackingQuality: 'GOOD',
           startedAt,
-          lastValidLocationAt: startedAt,
-          lastLatitude: initialLocation.latitude,
-          lastLongitude: initialLocation.longitude,
+          lastValidLocationAt: initialLocation ? startedAt : undefined,
+          lastLatitude: initialLocation?.latitude,
+          lastLongitude: initialLocation?.longitude,
         },
         create: {
           bookingId: booking.id,
@@ -164,27 +182,29 @@ export class TripService {
           trackingQuality: 'GOOD',
           startedAt,
           officialDistanceMeters: 0,
-          lastValidLocationAt: startedAt,
-          lastLatitude: initialLocation.latitude,
-          lastLongitude: initialLocation.longitude,
-          totalSamplesCount: 1,
-          validSamplesCount: 1,
+          lastValidLocationAt: initialLocation ? startedAt : undefined,
+          lastLatitude: initialLocation?.latitude,
+          lastLongitude: initialLocation?.longitude,
+          totalSamplesCount: initialLocation ? 1 : 0,
+          validSamplesCount: initialLocation ? 1 : 0,
         },
       });
 
       // 3. Save initial location sample
-      await tx.tripLocationSample.create({
-        data: {
-          trackingSessionId: session.id,
-          latitude: initialLocation.latitude,
-          longitude: initialLocation.longitude,
-          accuracy: initialLocation.accuracy ?? 5.0,
-          deviceTimestamp: startedAt,
-          sequenceNumber: 1,
-          validationStatus: LocationValidationStatus.VALID,
-          distanceFromPrevMeters: 0,
-        },
-      });
+      if (initialLocation) {
+        await tx.tripLocationSample.create({
+          data: {
+            trackingSessionId: session.id,
+            latitude: initialLocation.latitude,
+            longitude: initialLocation.longitude,
+            accuracy: initialLocation.accuracy ?? 5.0,
+            deviceTimestamp: startedAt,
+            sequenceNumber: 1,
+            validationStatus: LocationValidationStatus.VALID,
+            distanceFromPrevMeters: 0,
+          },
+        });
+      }
 
       // 4. Update Booking and Trip states
       await tx.booking.update({
@@ -200,8 +220,8 @@ export class TripService {
         update: {
           tripStatus: TripStatus.IN_TRANSIT,
           startedAt,
-          startLatitude: initialLocation.latitude,
-          startLongitude: initialLocation.longitude,
+          startLatitude: initialLocation?.latitude,
+          startLongitude: initialLocation?.longitude,
         },
         create: {
           bookingId: booking.id,
@@ -209,8 +229,8 @@ export class TripService {
           vehicleId: booking.vehicleId || null,
           tripStatus: TripStatus.IN_TRANSIT,
           startedAt,
-          startLatitude: initialLocation.latitude,
-          startLongitude: initialLocation.longitude,
+          startLatitude: initialLocation?.latitude,
+          startLongitude: initialLocation?.longitude,
         },
       });
 
@@ -219,9 +239,9 @@ export class TripService {
         where: { id: driverId },
         data: {
           availabilityStatus: DriverAvailabilityStatus.ON_TRIP,
-          currentLatitude: initialLocation.latitude,
-          currentLongitude: initialLocation.longitude,
-          lastLocationUpdate: startedAt,
+          currentLatitude: initialLocation?.latitude,
+          currentLongitude: initialLocation?.longitude,
+          lastLocationUpdate: initialLocation ? startedAt : undefined,
         },
       });
 
@@ -261,12 +281,14 @@ export class TripService {
       tripStatus: TripStatus.IN_TRANSIT,
       startedAt: startedAt.toISOString(),
       startLocation: initialLocation,
-      latestLocation: {
-        latitude: initialLocation.latitude,
-        longitude: initialLocation.longitude,
-        accuracy: initialLocation.accuracy ?? 5.0,
-        updatedAt: startedAt.toISOString(),
-      },
+      latestLocation: initialLocation
+      ? {
+          latitude: initialLocation.latitude,
+          longitude: initialLocation.longitude,
+          accuracy: initialLocation.accuracy ?? 5.0,
+          updatedAt: startedAt.toISOString(),
+        }
+      : null,
       pickupLocation: booking.pickupLocation,
       destinationLocation: booking.destinationLocation,
       pickupLatitude: booking.pickupLatitude ?? null,
@@ -300,7 +322,7 @@ export class TripService {
       status: BookingStatus.TRIP_STARTED,
       tripStatus: TripStatus.IN_TRANSIT,
       startedAt: startedAt.toISOString(),
-      createdAt: booking.createdAt.toISOString(),
+      createdAt: (booking.createdAt || startedAt).toISOString(),
       updatedAt: startedAt.toISOString(),
       subcity: updatedBooking?.subcity || booking.subcity || null,
       pickup: {
@@ -322,15 +344,17 @@ export class TripService {
           }
         : null,
       vehicle: updatedBooking?.vehicle || null,
-      latestLocation: {
-        latitude: initialLocation.latitude,
-        longitude: initialLocation.longitude,
-        speedKmh: 0,
-        heading: null,
-        updatedAt: startedAt.toISOString(),
-      },
-      locationFreshness: 'LIVE',
-      trackingQuality: 'GOOD',
+      latestLocation: initialLocation
+        ? {
+            latitude: initialLocation.latitude,
+            longitude: initialLocation.longitude,
+            speedKmh: 0,
+            heading: null,
+            updatedAt: startedAt.toISOString(),
+          }
+        : null,
+      locationFreshness: initialLocation ? 'LIVE' : 'NO_GPS_YET',
+      trackingQuality: initialLocation ? 'GOOD' : 'WAITING',
       distanceMeters: 0,
       durationSeconds: 0,
       estimatedFare: Number(booking.estimatedFare ?? 0),

@@ -9,30 +9,54 @@ export class TripController {
    * POST /api/v1/trips/:rideId/start
    */
   async startJourney(req: Request, res: Response): Promise<void> {
+    const requestId =
+      (req.headers['x-request-id'] as string) ||
+      (res.locals?.requestId as string) ||
+      'unknown';
+    const rideId = req.params.rideId;
+    const driverId = req.user?.sub;
+    logger.info({ requestId, rideId, driverId, stage: 'REQUEST_RECEIVED' }, '[TRIP_START] REQUEST_RECEIVED');
     try {
-      const driverId = req.user?.sub;
-      const { rideId } = req.params;
-      const { latitude, longitude, accuracy } = req.body;
+      const { latitude, longitude, accuracy } = req.body || {};
 
       if (!driverId) {
         ApiResponse.unauthorized(res, 'Driver authentication required');
         return;
       }
 
-      if (latitude === undefined || longitude === undefined) {
-        ApiResponse.badRequest(res, 'Driver initial latitude and longitude are required to start journey');
-        return;
-      }
+      const hasCoordinates =
+        latitude !== undefined &&
+        latitude !== null &&
+        longitude !== undefined &&
+        longitude !== null;
+      const initialLocation = hasCoordinates
+        ? {
+            latitude: Number(latitude),
+            longitude: Number(longitude),
+            accuracy:
+              accuracy !== undefined && accuracy !== null
+                ? Number(accuracy)
+                : undefined,
+          }
+        : null;
 
-      const started = await tripService.startJourney(rideId, driverId, {
-        latitude: Number(latitude),
-        longitude: Number(longitude),
-        accuracy: accuracy ? Number(accuracy) : undefined,
-      });
+      const started = await tripService.startJourney(rideId, driverId, initialLocation);
 
+      logger.info({ requestId, rideId, driverId, stage: 'SUCCESS' }, '[TRIP_START] SUCCESS');
       ApiResponse.success(res, started, 'Journey started successfully. GPS tracking session active.');
     } catch (err: any) {
-      logger.error({ err }, 'Failed to start journey');
+      logger.error(
+        {
+          requestId,
+          rideId,
+          driverId,
+          stage: 'FAILED',
+          errorName: err?.name,
+          errorCode: err?.code,
+          errorMessage: err?.message,
+        },
+        '[TRIP_START] FAILED'
+      );
       const msg = err.message || '';
       if (msg.startsWith('RIDE_NOT_FOUND')) {
         ApiResponse.notFound(res, msg.split(': ')[1] || msg);
