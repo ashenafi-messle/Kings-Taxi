@@ -299,7 +299,10 @@ export default function RideMonitoringPage() {
             backgroundColor: mobileTab === 'map' ? '#E9B83F' : 'transparent',
             color: '#252525',
           }}
-          onClick={() => setMobileTab('map')}
+          onClick={() => {
+            setMobileTab('map');
+            setFocusTrigger((current) => current + 1);
+          }}
         >
           Map View
         </button>
@@ -477,24 +480,13 @@ export default function RideMonitoringPage() {
             className="card rounded-3 overflow-hidden"
             style={{ backgroundColor: '#FFFDF7', borderColor: '#E8E3D8', boxShadow: 'var(--shadow-sm)' }}
           >
-            <div className="d-block d-lg-none">
-              <RideLiveMap
-                rides={activeRides}
-                selectedRideId={selectedRideId}
-                focusTrigger={focusTrigger}
-                onSelectRide={(r) => setSelectedRideId(r.id)}
-                height="420px"
-              />
-            </div>
-            <div className="d-none d-lg-block">
-              <RideLiveMap
-                rides={activeRides}
-                selectedRideId={selectedRideId}
-                focusTrigger={focusTrigger}
-                onSelectRide={(r) => setSelectedRideId(r.id)}
-                height="675px"
-              />
-            </div>
+            <RideLiveMap
+              rides={activeRides}
+              selectedRideId={selectedRideId}
+              focusTrigger={focusTrigger}
+              onSelectRide={(r) => setSelectedRideId(r.id)}
+              height="clamp(420px, 60vh, 675px)"
+            />
 
             {selectedRide && (
               <div

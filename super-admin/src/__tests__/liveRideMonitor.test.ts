@@ -12,15 +12,26 @@ import { isValidCoordinate, normalizeMapLocation, safelyFlyTo, toValidCoordinate
 describe('Leaflet coordinate validation', () => {
   it('does not call flyTo for missing, malformed, or invalid zoom targets', () => {
     const flyTo = vi.fn();
-    const map = { flyTo } as any;
+    const map = { flyTo, getSize: () => ({ x: 800, y: 600 }) };
 
     expect(safelyFlyTo(map, 'ride-missing', null, 14)).toBe(false);
     expect(safelyFlyTo(map, 'ride-invalid', { latitude: Number.NaN, longitude: 37 }, 14)).toBe(false);
     expect(safelyFlyTo(map, 'ride-bad-zoom', { latitude: 12, longitude: 37 }, Number.NaN)).toBe(false);
+    expect(safelyFlyTo(map, 'ride-missing-zoom', { latitude: 12, longitude: 37 }, null)).toBe(false);
+    expect(safelyFlyTo(map, 'ride-empty-zoom', { latitude: 12, longitude: 37 }, ' ')).toBe(false);
+    expect(safelyFlyTo(map, 'ride-nonnumeric-zoom', { latitude: 12, longitude: 37 }, true)).toBe(false);
     expect(flyTo).not.toHaveBeenCalled();
 
     expect(safelyFlyTo(map, 'ride-valid', { latitude: 12.6074, longitude: 37.4589 }, 14)).toBe(true);
     expect(flyTo).toHaveBeenCalledWith([12.6074, 37.4589], 14, { duration: 0.55 });
+  });
+
+  it('does not fly on a zero-sized hidden map even when target GPS is valid', () => {
+    const flyTo = vi.fn();
+    const map = { flyTo, getSize: () => ({ x: 0, y: 0 }) };
+
+    expect(safelyFlyTo(map, 'ride-hidden-map', { latitude: 12.6074, longitude: 37.4589 }, 14)).toBe(false);
+    expect(flyTo).not.toHaveBeenCalled();
   });
 
   it('accepts valid coordinates and rejects malformed or out-of-range values', () => {

@@ -53,6 +53,7 @@ export interface SafeFlyToMap {
     zoom: number,
     options?: { duration?: number }
   ) => unknown;
+  getSize: () => { x: number; y: number };
 }
 
 export function safelyFlyTo(
@@ -67,24 +68,53 @@ export function safelyFlyTo(
     : {};
   const latitude = coordinate?.latitude ?? raw.latitude ?? raw.lat ?? null;
   const longitude = coordinate?.longitude ?? raw.longitude ?? raw.lng ?? raw.lon ?? null;
-  const zoomNumber = Number(zoom);
+  const validZoomInput =
+    (typeof zoom === 'number' || typeof zoom === 'string') &&
+    !(typeof zoom === 'string' && zoom.trim() === '');
+  const zoomNumber = validZoomInput ? Number(zoom) : Number.NaN;
   const validZoom = Number.isFinite(zoomNumber) && zoomNumber >= 0 && zoomNumber <= 20;
-  const valid = coordinate !== null && validZoom;
+  const mapSize = map.getSize();
+  const validMapSize =
+    Number.isFinite(mapSize.x) &&
+    Number.isFinite(mapSize.y) &&
+    mapSize.x > 0 &&
+    mapSize.y > 0;
+  const valid = coordinate !== null && validZoom && validMapSize;
 
   if (!valid) {
     console.debug('[LiveRideMonitor] blocked flyTo target', {
-      sourceFile: 'RideLiveMapInner.tsx',
-      sourceFunction: 'safelyFlyToRide',
+      sourceFile: 'coordinates.ts',
+      sourceFunction: 'safelyFlyTo',
+      caller: 'RideLiveMapInner.tsx:MapFocusController',
       rideId,
       rawLocation,
       latitude,
       longitude,
       zoom: zoomNumber,
+      mapSize,
+      reason: !coordinate
+        ? 'invalid-coordinate'
+        : !validZoom
+          ? 'invalid-zoom'
+          : 'map-container-has-no-size',
       valid,
     });
   }
 
   if (!valid || !coordinate) return false;
+  console.debug('[LiveRideMonitor] flyTo input', {
+    sourceFile: 'coordinates.ts',
+    sourceFunction: 'safelyFlyTo',
+    caller: 'RideLiveMapInner.tsx:MapFocusController',
+    selectedRideId: rideId,
+    dataSource: 'selectedRide.currentDriverLocation',
+    rawLocation,
+    latitude: coordinate.latitude,
+    longitude: coordinate.longitude,
+    zoom: zoomNumber,
+    mapSize,
+    valid,
+  });
   map.flyTo([coordinate.latitude, coordinate.longitude], zoomNumber, { duration: 0.55 });
   return true;
 }

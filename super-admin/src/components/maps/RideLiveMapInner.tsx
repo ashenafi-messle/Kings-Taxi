@@ -128,7 +128,7 @@ export default function RideLiveMapInner({
               border: '1px solid #E8E3D8',
             }}
           >
-            Waiting for the driver's first GPS location.
+            Waiting for driver's GPS location.
           </div>
         )}
       <MapContainer
