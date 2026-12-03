@@ -33,7 +33,7 @@ export const dashboardService = {
     // Revenue calculations
     const todayGrossRevenueETB = mockRides
       .filter((r) => r.status === 'COMPLETED')
-      .reduce((sum, r) => sum + (r.finalFareETB || r.estimatedFareETB || r.fareETB || 0), 0) + 18500; // adding base mock turnover for realistic scale
+      .reduce((sum, r) => sum + (r.finalFareETB || r.estimatedFareETB || 0), 0) + 18500; // adding base mock turnover for realistic scale
 
     const platformCommissionRevenueETB = Math.round(todayGrossRevenueETB * 0.15);
 

@@ -26,6 +26,7 @@ const RideLiveMapInner = dynamic(() => import('./RideLiveMapInner'), {
 export interface RideLiveMapProps {
   rides: Trip[];
   selectedRideId?: string | null;
+  focusTrigger?: number;
   onSelectRide?: (ride: Trip) => void;
   height?: string;
 }

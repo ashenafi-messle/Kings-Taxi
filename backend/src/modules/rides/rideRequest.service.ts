@@ -16,6 +16,7 @@ import { normalizeEthiopianPhone } from '../../utils/phone';
 import {
   ACTIVE_RIDE_BOOKING_STATUSES,
   emitAvailabilityChanged,
+  emitToAdminLiveRides,
   emitToDriver,
   emitToPassenger,
   isDriverSocketActive,
@@ -615,6 +616,13 @@ export class RideRequestService {
 
     const dto = this.formatRequestDto(booking);
     emitToPassenger(passengerId, 'ride:request:cancelled', dto);
+    emitToAdminLiveRides('liveRide:cancelled', {
+      rideId: dto.id,
+      bookingReference: dto.bookingReference,
+      status: 'CANCELLED',
+      cancelledAt: new Date().toISOString(),
+      stateVersion: Date.now(),
+    });
     if (dto.driverId) {
       emitToDriver(dto.driverId, 'ride:request:cancelled', dto);
       if (nextDriverStatus) {

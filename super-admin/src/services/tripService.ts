@@ -1,17 +1,191 @@
-import { Ride, RideFilterParams, PaginatedResult } from '../types';
+import {
+  LocationFreshness,
+  PaginatedResult,
+  Ride,
+  RideFilterParams,
+  RouteWaypoint,
+} from '../types';
+import { apiRequest } from './apiClient';
 import { mockRides } from './mockData';
 
 let ridesData: Ride[] = [...mockRides];
 
+export function isValidCoord(lat: unknown, lon: unknown): boolean {
+  const latNum = Number(lat);
+  const lonNum = Number(lon);
+  return (
+    lat !== null &&
+    lat !== undefined &&
+    lon !== null &&
+    lon !== undefined &&
+    Number.isFinite(latNum) &&
+    Number.isFinite(lonNum) &&
+    latNum >= -90 &&
+    latNum <= 90 &&
+    lonNum >= -180 &&
+    lonNum <= 180 &&
+    !(latNum === 0 && lonNum === 0)
+  );
+}
+
+export function computeLiveLocationFreshness(
+  updatedAtIso?: string | null,
+  trackingQuality?: string | null,
+  hasValidCoord: boolean = true
+): LocationFreshness {
+  if (!hasValidCoord || !updatedAtIso) return 'NO_GPS_YET';
+  if (trackingQuality === 'INTERRUPTED') return 'UNAVAILABLE';
+  const ts = Date.parse(updatedAtIso);
+  if (!Number.isFinite(ts)) return 'NO_GPS_YET';
+  const ageMs = Math.max(0, Date.now() - ts);
+  if (ageMs <= 30_000) return 'LIVE';
+  if (ageMs <= 120_000) return 'STALE';
+  return 'UNAVAILABLE';
+}
+
+export function mapBackendLiveRide(dto: any): Ride {
+  const rawLat = dto?.latestLocation?.latitude;
+  const rawLon = dto?.latestLocation?.longitude;
+  const hasCoord = isValidCoord(rawLat, rawLon);
+  const updatedAtIso = dto?.latestLocation?.updatedAt || null;
+
+  const trail: RouteWaypoint[] = Array.isArray(dto?.trail)
+    ? dto.trail
+        .filter((pt: any) => isValidCoord(pt?.latitude, pt?.longitude))
+        .slice(-120)
+        .map((pt: any) => ({
+          latitude: Number(pt.latitude),
+          longitude: Number(pt.longitude),
+          speedKmh: pt.speedKmh !== undefined ? Number(pt.speedKmh) : undefined,
+          heading: pt.heading !== undefined && pt.heading !== null ? Number(pt.heading) : undefined,
+          timestamp: pt.timestamp,
+        }))
+    : hasCoord
+      ? [
+          {
+            latitude: Number(rawLat),
+            longitude: Number(rawLon),
+            speedKmh: dto?.latestLocation?.speedKmh ?? 0,
+            heading: dto?.latestLocation?.heading ?? undefined,
+            timestamp: updatedAtIso || dto?.startedAt || new Date().toISOString(),
+          },
+        ]
+      : [];
+
+  const startMs = dto?.startedAt ? Date.parse(dto.startedAt) : Date.now();
+  const durationMinutes =
+    dto?.durationSeconds !== undefined
+      ? Math.max(0, Math.round(Number(dto.durationSeconds) / 60))
+      : Math.max(0, Math.round((Date.now() - startMs) / 60000));
+
+  const distanceKm = Number(((Number(dto?.distanceMeters) || 0) / 1000).toFixed(2));
+  const freshness =
+    dto?.locationFreshness ||
+    computeLiveLocationFreshness(updatedAtIso, dto?.trackingQuality, hasCoord);
+
+  return {
+    id: dto.rideId || dto.id,
+    rideReference: dto.bookingReference || dto.rideId || 'KT-LIVE',
+    passengerId: dto.passenger?.id || '',
+    passengerName: dto.passenger?.fullName || 'Kings Taxi Passenger',
+    passengerPhone: dto.passenger?.phone || '',
+    driverId: dto.driver?.id || '',
+    driverName: dto.driver?.fullName || 'Assigned Driver',
+    driverPhone: dto.driver?.phone || '',
+    driverAvatar: dto.driver?.profileImage || undefined,
+    driverRating: Number(dto.driver?.rating ?? 5.0),
+    vehicleId: dto.vehicle?.id || '',
+    vehiclePlate: dto.vehicle?.plateNumber || 'Pending Plate',
+    vehicleModel:
+      [dto.vehicle?.make, dto.vehicle?.vehicleModel].filter(Boolean).join(' ') || 'Taxi',
+    vehicleColor: dto.vehicle?.vehicleColor || '',
+    vehicleCategory: dto.vehicle?.vehicleType || 'STANDARD_SEDAN',
+    subcityName: dto.subcity?.name || undefined,
+    pickupLocation: {
+      title: dto.pickup?.title || 'Pickup Point',
+      address: dto.pickup?.title || 'Pickup Point',
+      latitude: Number(dto.pickup?.latitude ?? 12.6074),
+      longitude: Number(dto.pickup?.longitude ?? 37.4589),
+    },
+    destinationLocation: {
+      title: dto.destination?.title || 'Destination',
+      address: dto.destination?.title || 'Destination',
+      latitude: Number(dto.destination?.latitude ?? 12.608),
+      longitude: Number(dto.destination?.longitude ?? 37.469),
+    },
+    currentDriverLocation: hasCoord
+      ? {
+          latitude: Number(rawLat),
+          longitude: Number(rawLon),
+          timestamp: updatedAtIso || undefined,
+        }
+      : null,
+    recordedRoute: trail,
+    startTime: dto.startedAt || dto.createdAt || new Date().toISOString(),
+    durationMinutes,
+    distanceKm,
+    estimatedFareETB: Number(dto.estimatedFare ?? 0),
+    finalFareETB: Number(dto.estimatedFare ?? 0),
+    paymentMethod: 'CASH',
+    paymentStatus: 'PENDING',
+    status: 'IN_PROGRESS',
+    statusLabel: 'In Progress',
+    lastGpsUpdate: updatedAtIso,
+    locationFreshness: freshness,
+    trackingQuality: dto.trackingQuality || 'GOOD',
+    stateVersion: Number(dto.stateVersion || Date.now()),
+    currentSpeedKmh:
+      dto?.latestLocation?.speedKmh !== undefined && dto?.latestLocation?.speedKmh !== null
+        ? Number(dto.latestLocation.speedKmh)
+        : 0,
+    isDemonstrationData: false,
+    createdAt: dto.createdAt || dto.startedAt || new Date().toISOString(),
+    updatedAt: dto.updatedAt || dto.startedAt || new Date().toISOString(),
+  };
+}
+
 export class TripService {
   /**
-   * Retrieves active rides for live GPS monitoring.
+   * Retrieves active live rides from the authoritative backend snapshot endpoint.
+   */
+  static async getLiveRides(params: {
+    page?: number;
+    limit?: number;
+    subcityId?: string;
+  } = {}): Promise<{ rides: Ride[]; syncedAt: string; total: number }> {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', String(params.page));
+    if (params.limit) query.set('limit', String(params.limit));
+    if (params.subcityId) query.set('subcityId', params.subcityId);
+    const qs = query.toString();
+
+    const res = await apiRequest<{
+      rides: any[];
+      pagination?: { total?: number };
+      syncedAt?: string;
+    }>(`/admin/live-rides${qs ? `?${qs}` : ''}`);
+
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to retrieve active live rides');
+    }
+
+    const rides = Array.isArray(res.data.rides)
+      ? res.data.rides.map(mapBackendLiveRide)
+      : [];
+
+    return {
+      rides,
+      syncedAt: res.data.syncedAt || new Date().toISOString(),
+      total: Number(res.data.pagination?.total ?? rides.length),
+    };
+  }
+
+  /**
+   * Legacy mock helper retained only for non-live pages if referenced.
    */
   static async getActiveRides(): Promise<Ride[]> {
-    await new Promise((r) => setTimeout(r, 150));
-    return ridesData.filter(
-      (r) => r.status === 'IN_PROGRESS' || r.status === 'DRIVER_APPROACHING' || r.status === 'DRIVER_ASSIGNED'
-    );
+    const result = await TripService.getLiveRides();
+    return result.rides;
   }
 
   /**
@@ -65,7 +239,7 @@ export class TripService {
    */
   static simulateLocationStep(rideId: string): Ride | null {
     const ride = ridesData.find((r) => r.id === rideId);
-    if (!ride || ride.status !== 'IN_PROGRESS') return null;
+    if (!ride || ride.status !== 'IN_PROGRESS' || !ride.currentDriverLocation) return null;
 
     // Jitter coordinates along Gondar street grid
     const deltaLat = (Math.random() - 0.48) * 0.0006;

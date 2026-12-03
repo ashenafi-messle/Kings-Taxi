@@ -14,9 +14,11 @@ import {
 import { fareService } from '../fares/fare.service';
 import { driverEarningsService } from '../earnings/driverEarnings.service';
 import { logger } from '../../core/logging/logger';
-import { emitAvailabilityChanged, emitToDriver, emitToPassenger, emitToRide } from '../realtime/rideSocket';
+import { emitAvailabilityChanged, emitToAdminLiveRides, emitToDriver, emitToPassenger, emitToRide } from '../realtime/rideSocket';
 import { isValidRouteCoordinate, orsRoutingService } from '../routing/orsRouting.service';
 import { AppError } from '../../core/errors/appError';
+
+const lastAdminGpsBroadcastMs = new Map<string, { ts: number; quality: string }>();
 
 function isValidCoordinate(lat: unknown, lon: unknown): lat is number {
   return (
@@ -244,8 +246,10 @@ export class TripService {
           trackingSession: true,
           fareSnapshot: true,
           trip: true,
-          driver: { select: { id: true, fullName: true, profileImage: true, rating: true } },
-          vehicle: { select: { plateNumber: true, make: true, vehicleModel: true, vehicleColor: true, vehicleType: true } },
+          subcity: { select: { id: true, name: true, slug: true } },
+          passenger: { select: { id: true, fullName: true, phoneNumber: true } },
+          driver: { select: { id: true, fullName: true, phoneNumber: true, profileImage: true, rating: true } },
+          vehicle: { select: { id: true, plateNumber: true, make: true, vehicleModel: true, vehicleColor: true, vehicleType: true } },
         },
       });
     });
@@ -273,7 +277,15 @@ export class TripService {
       distanceMeters: 0,
       durationSeconds: 0,
       fareRates: rates,
-      driver: updatedBooking?.driver || null,
+      driver: updatedBooking?.driver
+        ? {
+            id: updatedBooking.driver.id,
+            fullName: updatedBooking.driver.fullName,
+            phone: updatedBooking.driver.phoneNumber,
+            profileImage: updatedBooking.driver.profileImage,
+            rating: updatedBooking.driver.rating,
+          }
+        : null,
       vehicle: updatedBooking?.vehicle || null,
       stateVersion: startedAt.getTime(),
     };
@@ -283,6 +295,49 @@ export class TripService {
     emitToRide(booking.id, 'trip:started', eventPayload);
     emitToPassenger(booking.passengerId, 'trip:state:updated', eventPayload);
     emitToRide(booking.id, 'trip:state:updated', eventPayload);
+    emitToAdminLiveRides('liveRide:started', {
+      rideId: booking.id,
+      bookingReference: booking.bookingReference,
+      status: BookingStatus.TRIP_STARTED,
+      tripStatus: TripStatus.IN_TRANSIT,
+      startedAt: startedAt.toISOString(),
+      createdAt: booking.createdAt.toISOString(),
+      updatedAt: startedAt.toISOString(),
+      subcity: updatedBooking?.subcity || booking.subcity || null,
+      pickup: {
+        title: booking.pickupLocation,
+        latitude: booking.pickupLatitude,
+        longitude: booking.pickupLongitude,
+      },
+      destination: {
+        title: booking.destinationLocation,
+        latitude: booking.destinationLatitude,
+        longitude: booking.destinationLongitude,
+      },
+      driver: updatedBooking?.driver || null,
+      passenger: updatedBooking?.passenger
+        ? {
+            id: updatedBooking.passenger.id,
+            fullName: updatedBooking.passenger.fullName,
+            phone: booking.passengerContactPhone || updatedBooking.passenger.phoneNumber,
+          }
+        : null,
+      vehicle: updatedBooking?.vehicle || null,
+      latestLocation: {
+        latitude: initialLocation.latitude,
+        longitude: initialLocation.longitude,
+        speedKmh: 0,
+        heading: null,
+        updatedAt: startedAt.toISOString(),
+      },
+      locationFreshness: 'LIVE',
+      trackingQuality: 'GOOD',
+      distanceMeters: 0,
+      durationSeconds: 0,
+      estimatedFare: Number(booking.estimatedFare ?? 0),
+      currency: booking.currency || 'ETB',
+      stateVersion: startedAt.getTime(),
+    });
     emitAvailabilityChanged({
       driverId,
       availabilityStatus: DriverAvailabilityStatus.ON_TRIP,
@@ -302,6 +357,9 @@ export class TripService {
   async ingestLocationSamples(rideId: string, driverId: string, samples: LocationSampleInput[]) {
     if (!samples || samples.length === 0) {
       return { success: true, processedCount: 0 };
+    }
+    if (samples.length > 50) {
+      throw new Error('INVALID_COORDINATES: Maximum 50 GPS samples allowed per batch');
     }
 
     for (const s of samples) {
@@ -326,7 +384,7 @@ export class TripService {
       }),
     ]);
 
-    if (!session || session.status !== TrackingSessionStatus.ACTIVE || !booking) {
+    if (!session || session.status !== TrackingSessionStatus.ACTIVE || !booking || booking.bookingStatus !== BookingStatus.TRIP_STARTED) {
       throw new Error('NO_ACTIVE_SESSION: No active tracking session found for this ride');
     }
 
@@ -441,12 +499,14 @@ export class TripService {
         }
       }
 
-      // If valid, accumulate official distance and advance current position
+      // If valid, accumulate official distance and advance current position (ignore out-of-order older timestamps)
       if (status === LocationValidationStatus.VALID) {
         additionalDistanceMeters += stepDistance;
-        currentLat = sample.latitude;
-        currentLon = sample.longitude;
-        lastTimestamp = sampleTime;
+        if (sampleTime >= lastTimestamp) {
+          currentLat = sample.latitude;
+          currentLon = sample.longitude;
+          lastTimestamp = sampleTime;
+        }
         validCount += 1;
       }
 
@@ -532,6 +592,33 @@ export class TripService {
       emitToPassenger(booking.passengerId, 'trip:location:update', locationPayload);
       emitToDriver(driverId, 'trip:location:update', locationPayload);
       emitToRide(rideId, 'trip:location:update', locationPayload);
+
+      const nowBroadcastMs = Date.now();
+      const prevBroadcast = lastAdminGpsBroadcastMs.get(rideId);
+      const shouldBroadcastToAdmin =
+        !prevBroadcast ||
+        nowBroadcastMs - prevBroadcast.ts >= 1000 ||
+        prevBroadcast.quality !== trackingQuality;
+      if (shouldBroadcastToAdmin) {
+        lastAdminGpsBroadcastMs.set(rideId, { ts: nowBroadcastMs, quality: trackingQuality });
+        emitToAdminLiveRides('liveRide:locationUpdated', {
+          rideId,
+          driverId,
+          latitude: currentLat,
+          longitude: currentLon,
+          speedKmh:
+            latestSample?.speed !== null && latestSample?.speed !== undefined
+              ? Math.round(Number(latestSample.speed) * 3.6)
+              : null,
+          heading: latestSample?.heading ?? null,
+          accuracy: latestSample?.accuracy ?? null,
+          distanceMeters: totalOfficialDistanceMeters,
+          durationSeconds,
+          trackingQuality,
+          updatedAt: locationPayload.updatedAt,
+          stateVersion: nowBroadcastMs,
+        });
+      }
     }
 
     if (fareBreakdown) {
@@ -1098,9 +1185,20 @@ export class TripService {
     };
 
     stage = 'SOCKET_EMISSION';
+    lastAdminGpsBroadcastMs.delete(booking.id);
     emitToPassenger(booking.passengerId, 'trip:completed', completedPayload);
     emitToDriver(driverId, 'trip:completed', completedPayload);
     emitToRide(booking.id, 'trip:completed', completedPayload);
+    emitToAdminLiveRides('liveRide:completed', {
+      rideId: booking.id,
+      bookingReference: booking.bookingReference,
+      status: BookingStatus.TRIP_COMPLETED,
+      completedAt: result.completedAt,
+      distanceMeters: result.distanceMeters,
+      durationSeconds: result.durationSeconds,
+      finalFare: result.finalFare,
+      stateVersion: Date.now(),
+    });
     emitToDriver(driverId, 'driver:earnings:updated', {
       rideId: booking.id,
       ledgerId: result.earningLedgerId,

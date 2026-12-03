@@ -13,6 +13,8 @@ const driverSockets = new Map<string, Set<string>>();
 const lastDbHeartbeatWrite = new Map<string, number>();
 const HEARTBEAT_WRITE_INTERVAL_MS = 20_000;
 
+export const ADMIN_LIVE_RIDES_ROOM = 'admin:live-rides';
+
 export const ACTIVE_RIDE_BOOKING_STATUSES: BookingStatus[] = [
   BookingStatus.REQUESTED,
   BookingStatus.DRIVER_ASSIGNED,
@@ -20,6 +22,11 @@ export const ACTIVE_RIDE_BOOKING_STATUSES: BookingStatus[] = [
   BookingStatus.DRIVER_ARRIVED,
   BookingStatus.TRIP_STARTED,
 ];
+
+export function emitToAdminLiveRides(event: string, payload: unknown): void {
+  if (!sharedIo) return;
+  sharedIo.to(ADMIN_LIVE_RIDES_ROOM).emit(event, payload);
+}
 
 export function setRideSocketServer(io: SocketIOServer): void {
   sharedIo = io;
@@ -103,6 +110,21 @@ export async function registerRideSocketConnection(socket: Socket, user: TokenPa
     } catch {
       // Unauthorized or not found — do not leak trip state
     }
+  });
+
+  socket.on('admin:live-rides:join', async (ack?: (res: { ok: boolean; room?: string; error?: string; syncedAt?: string }) => void) => {
+    const isAdmin = user.role === 'ADMIN' || user.role === 'SUPER_ADMIN';
+    if (!isAdmin || !user.sub) {
+      socket.emit('admin:live-rides:error', { code: 'FORBIDDEN' });
+      ack?.({ ok: false, error: 'FORBIDDEN' });
+      return;
+    }
+    await socket.join(ADMIN_LIVE_RIDES_ROOM);
+    ack?.({ ok: true, room: ADMIN_LIVE_RIDES_ROOM, syncedAt: new Date().toISOString() });
+  });
+
+  socket.on('admin:live-rides:leave', async () => {
+    await socket.leave(ADMIN_LIVE_RIDES_ROOM);
   });
 
   if (user.role === 'PASSENGER' && user.sub) {
