@@ -31,14 +31,25 @@ export function computeLiveLocationFreshness(
 }
 
 export function mapBackendLiveRide(dto: any): Ride {
+  const latestSource =
+    dto?.latestLocation ??
+    dto?.location ??
+    dto?.currentDriverLocation ??
+    dto?.currentLocation ??
+    dto;
   const latestCoord = toValidCoordinate(
-    dto?.latestLocation?.latitude,
-    dto?.latestLocation?.longitude
+    latestSource?.latitude ?? latestSource?.lat,
+    latestSource?.longitude ?? latestSource?.lng ?? latestSource?.lon
   );
   const hasCoord = latestCoord !== null;
   const rawLat = latestCoord?.latitude;
   const rawLon = latestCoord?.longitude;
-  const updatedAtIso = dto?.latestLocation?.updatedAt || null;
+  const updatedAtIso =
+    dto?.latestLocation?.updatedAt ||
+    dto?.location?.updatedAt ||
+    dto?.currentDriverLocation?.timestamp ||
+    dto?.updatedAt ||
+    null;
 
   const trail: RouteWaypoint[] = Array.isArray(dto?.trail)
     ? dto.trail

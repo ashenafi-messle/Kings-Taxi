@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyLiveRideLocationUpdate,
   getFreshnessBadgeMeta,
@@ -7,9 +7,22 @@ import {
   upsertLiveRideFromStartEvent,
 } from '../services/liveRideState';
 import { mapBackendLiveRide } from '../services/tripService';
-import { isValidCoordinate, toValidCoordinate } from '../utils/coordinates';
+import { isValidCoordinate, normalizeMapLocation, safelyFlyTo, toValidCoordinate } from '../utils/coordinates';
 
 describe('Leaflet coordinate validation', () => {
+  it('does not call flyTo for missing, malformed, or invalid zoom targets', () => {
+    const flyTo = vi.fn();
+    const map = { flyTo } as any;
+
+    expect(safelyFlyTo(map, 'ride-missing', null, 14)).toBe(false);
+    expect(safelyFlyTo(map, 'ride-invalid', { latitude: Number.NaN, longitude: 37 }, 14)).toBe(false);
+    expect(safelyFlyTo(map, 'ride-bad-zoom', { latitude: 12, longitude: 37 }, Number.NaN)).toBe(false);
+    expect(flyTo).not.toHaveBeenCalled();
+
+    expect(safelyFlyTo(map, 'ride-valid', { latitude: 12.6074, longitude: 37.4589 }, 14)).toBe(true);
+    expect(flyTo).toHaveBeenCalledWith([12.6074, 37.4589], 14, { duration: 0.55 });
+  });
+
   it('accepts valid coordinates and rejects malformed or out-of-range values', () => {
     expect(isValidCoordinate(12.6074, 37.4589)).toBe(true);
     expect(isValidCoordinate('12.6074', '37.4589')).toBe(true);
@@ -25,6 +38,14 @@ describe('Leaflet coordinate validation', () => {
     expect(isValidCoordinate(-91, 37)).toBe(false);
     expect(isValidCoordinate(12, 181)).toBe(false);
     expect(toValidCoordinate('invalid', 37)).toBeNull();
+    expect(normalizeMapLocation({ location: { latitude: 12.1, longitude: 37.2 } })).toEqual({
+      latitude: 12.1,
+      longitude: 37.2,
+    });
+    expect(normalizeMapLocation({ lat: '12.1', lng: '37.2' })).toEqual({
+      latitude: 12.1,
+      longitude: 37.2,
+    });
   });
 });
 

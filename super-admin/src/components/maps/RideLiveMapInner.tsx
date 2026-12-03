@@ -7,6 +7,8 @@ import { Ride } from '../../types';
 import { formatETB } from '../../utils/formatters';
 import { StatusBadge } from '../common/StatusBadge';
 import { isValidCoord } from '../../services/tripService';
+import { safelyFlyTo } from '../../utils/coordinates';
+import type { Map as LeafletMap } from 'leaflet';
 
 const createTaxiIcon = (isSelected: boolean, freshness?: string) => {
   const isStale = freshness === 'STALE' || freshness === 'UNAVAILABLE';
@@ -82,17 +84,10 @@ function MapFocusController({
     const target = rides.find((r) => r.id === selectedRideId);
     if (!target) return;
 
-    const coord =
-      target.currentDriverLocation &&
-      isValidCoord(target.currentDriverLocation.latitude, target.currentDriverLocation.longitude)
-        ? target.currentDriverLocation
-        : null;
-
-    if (!coord) return;
-    lastFocusedRef.current = focusKey;
-    map.flyTo([Number(coord.latitude), Number(coord.longitude)], Math.max(map.getZoom(), 14), {
-      duration: 0.55,
-    });
+    const rawLocation = target.currentDriverLocation;
+    const zoom = Math.max(14, Number.isFinite(map.getZoom()) ? map.getZoom() : 13);
+    const focused = safelyFlyTo(map, target.id, rawLocation, zoom);
+    if (focused) lastFocusedRef.current = focusKey;
   }, [selectedRideId, focusTrigger, rides, map]);
 
   return null;
