@@ -7,6 +7,26 @@ import {
   upsertLiveRideFromStartEvent,
 } from '../services/liveRideState';
 import { mapBackendLiveRide } from '../services/tripService';
+import { isValidCoordinate, toValidCoordinate } from '../utils/coordinates';
+
+describe('Leaflet coordinate validation', () => {
+  it('accepts valid coordinates and rejects malformed or out-of-range values', () => {
+    expect(isValidCoordinate(12.6074, 37.4589)).toBe(true);
+    expect(isValidCoordinate('12.6074', '37.4589')).toBe(true);
+    expect(isValidCoordinate(0, 0)).toBe(true);
+    expect(isValidCoordinate(0, 37)).toBe(true);
+    expect(isValidCoordinate(12, 0)).toBe(true);
+
+    expect(isValidCoordinate(null, 37)).toBe(false);
+    expect(isValidCoordinate(12, undefined)).toBe(false);
+    expect(isValidCoordinate('', '')).toBe(false);
+    expect(isValidCoordinate(Number.NaN, 37)).toBe(false);
+    expect(isValidCoordinate(12, Number.POSITIVE_INFINITY)).toBe(false);
+    expect(isValidCoordinate(-91, 37)).toBe(false);
+    expect(isValidCoordinate(12, 181)).toBe(false);
+    expect(toValidCoordinate('invalid', 37)).toBeNull();
+  });
+});
 
 describe('Super Admin Live Ride Monitor State & Reconciliation', () => {
   it('adds newly started ride, updates independent GPS markers, and removes completed/cancelled rides', () => {

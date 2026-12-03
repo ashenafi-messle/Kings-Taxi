@@ -50,7 +50,7 @@ describe('Super Admin Live Ride Monitor Backend', () => {
 
   it('validates GPS coordinates and computes freshness accurately', () => {
     expect(isValidGpsCoordinate(12.6074, 37.4589)).toBe(true);
-    expect(isValidGpsCoordinate(0, 0)).toBe(false);
+    expect(isValidGpsCoordinate(0, 0)).toBe(true);
     expect(isValidGpsCoordinate(Number.NaN, 37.45)).toBe(false);
     expect(isValidGpsCoordinate(95, 37.45)).toBe(false);
 

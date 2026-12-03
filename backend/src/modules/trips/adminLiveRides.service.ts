@@ -28,8 +28,7 @@ export function isValidGpsCoordinate(lat: unknown, lon: unknown): boolean {
     latNum >= -90 &&
     latNum <= 90 &&
     lonNum >= -180 &&
-    lonNum <= 180 &&
-    !(latNum === 0 && lonNum === 0)
+    lonNum <= 180
   );
 }
 

@@ -7,25 +7,12 @@ import {
 } from '../types';
 import { apiRequest } from './apiClient';
 import { mockRides } from './mockData';
+import { isValidCoordinate, toValidCoordinate } from '../utils/coordinates';
 
 let ridesData: Ride[] = [...mockRides];
 
 export function isValidCoord(lat: unknown, lon: unknown): boolean {
-  const latNum = Number(lat);
-  const lonNum = Number(lon);
-  return (
-    lat !== null &&
-    lat !== undefined &&
-    lon !== null &&
-    lon !== undefined &&
-    Number.isFinite(latNum) &&
-    Number.isFinite(lonNum) &&
-    latNum >= -90 &&
-    latNum <= 90 &&
-    lonNum >= -180 &&
-    lonNum <= 180 &&
-    !(latNum === 0 && lonNum === 0)
-  );
+  return isValidCoordinate(lat, lon);
 }
 
 export function computeLiveLocationFreshness(
@@ -44,9 +31,13 @@ export function computeLiveLocationFreshness(
 }
 
 export function mapBackendLiveRide(dto: any): Ride {
-  const rawLat = dto?.latestLocation?.latitude;
-  const rawLon = dto?.latestLocation?.longitude;
-  const hasCoord = isValidCoord(rawLat, rawLon);
+  const latestCoord = toValidCoordinate(
+    dto?.latestLocation?.latitude,
+    dto?.latestLocation?.longitude
+  );
+  const hasCoord = latestCoord !== null;
+  const rawLat = latestCoord?.latitude;
+  const rawLon = latestCoord?.longitude;
   const updatedAtIso = dto?.latestLocation?.updatedAt || null;
 
   const trail: RouteWaypoint[] = Array.isArray(dto?.trail)
@@ -101,18 +92,24 @@ export function mapBackendLiveRide(dto: any): Ride {
     vehicleColor: dto.vehicle?.vehicleColor || '',
     vehicleCategory: dto.vehicle?.vehicleType || 'STANDARD_SEDAN',
     subcityName: dto.subcity?.name || undefined,
-    pickupLocation: {
-      title: dto.pickup?.title || 'Pickup Point',
-      address: dto.pickup?.title || 'Pickup Point',
-      latitude: Number(dto.pickup?.latitude ?? 12.6074),
-      longitude: Number(dto.pickup?.longitude ?? 37.4589),
-    },
-    destinationLocation: {
-      title: dto.destination?.title || 'Destination',
-      address: dto.destination?.title || 'Destination',
-      latitude: Number(dto.destination?.latitude ?? 12.608),
-      longitude: Number(dto.destination?.longitude ?? 37.469),
-    },
+    pickupLocation: (() => {
+      const coord = toValidCoordinate(dto.pickup?.latitude, dto.pickup?.longitude);
+      return {
+        title: dto.pickup?.title || 'Pickup Point',
+        address: dto.pickup?.title || 'Pickup Point',
+        latitude: coord?.latitude ?? null,
+        longitude: coord?.longitude ?? null,
+      };
+    })(),
+    destinationLocation: (() => {
+      const coord = toValidCoordinate(dto.destination?.latitude, dto.destination?.longitude);
+      return {
+        title: dto.destination?.title || 'Destination',
+        address: dto.destination?.title || 'Destination',
+        latitude: coord?.latitude ?? null,
+        longitude: coord?.longitude ?? null,
+      };
+    })(),
     currentDriverLocation: hasCoord
       ? {
           latitude: Number(rawLat),
@@ -240,6 +237,10 @@ export class TripService {
   static simulateLocationStep(rideId: string): Ride | null {
     const ride = ridesData.find((r) => r.id === rideId);
     if (!ride || ride.status !== 'IN_PROGRESS' || !ride.currentDriverLocation) return null;
+    if (
+      ride.currentDriverLocation.latitude === null ||
+      ride.currentDriverLocation.longitude === null
+    ) return null;
 
     // Jitter coordinates along Gondar street grid
     const deltaLat = (Math.random() - 0.48) * 0.0006;

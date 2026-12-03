@@ -14,8 +14,8 @@ export type RideStatus =
 export type LocationFreshness = 'LIVE' | 'STALE' | 'UNAVAILABLE' | 'NO_GPS_YET';
 
 export interface LocationCoordinate {
-  latitude: number;
-  longitude: number;
+  latitude: number | null;
+  longitude: number | null;
   title?: string;
   subtitle?: string;
   address?: string;

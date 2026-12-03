@@ -4,6 +4,7 @@ import {
   isValidCoord,
   mapBackendLiveRide,
 } from './tripService';
+import { toValidCoordinate } from '../utils/coordinates';
 
 export function upsertLiveRideFromStartEvent(prev: Ride[], payload: any): Ride[] {
   const rideId = payload?.rideId || payload?.id;
@@ -34,7 +35,11 @@ export function upsertLiveRideFromStartEvent(prev: Ride[], payload: any): Ride[]
 
 export function applyLiveRideLocationUpdate(prev: Ride[], payload: any): Ride[] {
   const rideId = payload?.rideId;
-  if (!rideId || !isValidCoord(payload?.latitude, payload?.longitude)) {
+  const coord = toValidCoordinate(
+    payload?.latitude ?? payload?.lat ?? payload?.location?.latitude,
+    payload?.longitude ?? payload?.lng ?? payload?.lon ?? payload?.location?.longitude
+  );
+  if (!rideId || !coord) {
     return prev;
   }
 
@@ -51,8 +56,8 @@ export function applyLiveRideLocationUpdate(prev: Ride[], payload: any): Ride[] 
     return prev;
   }
 
-  const lat = Number(payload.latitude);
-  const lon = Number(payload.longitude);
+  const lat = coord.latitude;
+  const lon = coord.longitude;
   const updatedAtIso = payload?.updatedAt || new Date().toISOString();
   const speedKmh =
     payload?.speedKmh !== undefined && payload?.speedKmh !== null

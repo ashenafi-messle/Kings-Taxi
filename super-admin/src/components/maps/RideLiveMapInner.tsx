@@ -86,13 +86,11 @@ function MapFocusController({
       target.currentDriverLocation &&
       isValidCoord(target.currentDriverLocation.latitude, target.currentDriverLocation.longitude)
         ? target.currentDriverLocation
-        : isValidCoord(target.pickupLocation.latitude, target.pickupLocation.longitude)
-          ? target.pickupLocation
-          : null;
+        : null;
 
     if (!coord) return;
     lastFocusedRef.current = focusKey;
-    map.flyTo([coord.latitude, coord.longitude], Math.max(map.getZoom(), 14), {
+    map.flyTo([Number(coord.latitude), Number(coord.longitude)], Math.max(map.getZoom(), 14), {
       duration: 0.55,
     });
   }, [selectedRideId, focusTrigger, rides, map]);
@@ -122,6 +120,22 @@ export default function RideLiveMapInner({
       className="w-100 rounded-3 overflow-hidden shadow-xs border position-relative"
       style={{ height, borderColor: '#E8E3D8', backgroundColor: '#F8F5EB' }}
     >
+      {selectedRideId &&
+        !rides.find((ride) => ride.id === selectedRideId)?.currentDriverLocation &&
+        rides.some((ride) => ride.id === selectedRideId) && (
+          <div
+            className="position-absolute start-50 translate-middle-x px-3 py-2 rounded-3 shadow-sm"
+            style={{
+              top: '12px',
+              zIndex: 1000,
+              backgroundColor: '#FFFDF7',
+              color: '#77736A',
+              border: '1px solid #E8E3D8',
+            }}
+          >
+            Waiting for the driver's first GPS location.
+          </div>
+        )}
       <MapContainer
         center={defaultCenter}
         zoom={13}
@@ -160,14 +174,14 @@ export default function RideLiveMapInner({
             ? ride.recordedRoute
                 .filter((p) => isValidCoord(p?.latitude, p?.longitude))
                 .slice(-120)
-                .map((p) => [p.latitude, p.longitude])
+                .map((p) => [Number(p.latitude), Number(p.longitude)] as [number, number])
             : [];
 
           return (
             <React.Fragment key={ride.id}>
               {hasPickupCoord && (
                 <Marker
-                  position={[ride.pickupLocation.latitude, ride.pickupLocation.longitude]}
+                  position={[Number(ride.pickupLocation.latitude), Number(ride.pickupLocation.longitude)]}
                   icon={createLocationPin('pickup')}
                 >
                   <Popup>
@@ -190,8 +204,8 @@ export default function RideLiveMapInner({
               {hasDestCoord && (
                 <Marker
                   position={[
-                    ride.destinationLocation.latitude,
-                    ride.destinationLocation.longitude,
+                    Number(ride.destinationLocation.latitude),
+                    Number(ride.destinationLocation.longitude),
                   ]}
                   icon={createLocationPin('dropoff')}
                 >
@@ -214,8 +228,8 @@ export default function RideLiveMapInner({
               {hasDriverCoord && ride.currentDriverLocation && (
                 <Marker
                   position={[
-                    ride.currentDriverLocation.latitude,
-                    ride.currentDriverLocation.longitude,
+                    Number(ride.currentDriverLocation.latitude),
+                    Number(ride.currentDriverLocation.longitude),
                   ]}
                   icon={createTaxiIcon(isSelected, ride.locationFreshness)}
                   eventHandlers={{
