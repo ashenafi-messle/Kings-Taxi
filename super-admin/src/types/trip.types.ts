@@ -9,7 +9,9 @@ export type RideStatus =
   | 'TRIP_STARTED'
   | 'IN_PROGRESS'
   | 'COMPLETED'
-  | 'CANCELLED';
+  | 'CANCELLED'
+  | 'REJECTED'
+  | 'EXPIRED';
 
 export type LocationFreshness = 'LIVE' | 'STALE' | 'UNAVAILABLE' | 'NO_GPS_YET';
 

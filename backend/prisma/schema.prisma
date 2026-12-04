@@ -683,6 +683,10 @@ model Booking {
 
   @@index([passengerId, bookingStatus])
   @@index([driverId, bookingStatus])
+  @@index([passengerId, createdAt])
+  @@index([driverId, createdAt])
+  @@index([subcityId, createdAt])
+  @@index([bookingStatus, createdAt])
   @@index([bookingStatus, expiresAt])
   @@index([subcityId])
   @@index([bookingReference])

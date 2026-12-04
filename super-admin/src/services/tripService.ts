@@ -200,46 +200,43 @@ export class TripService {
    * Retrieves completed or cancelled historical rides.
    */
   static async getRideHistory(params: RideFilterParams = {}): Promise<PaginatedResult<Ride>> {
-    await new Promise((r) => setTimeout(r, 200));
+    const query = new URLSearchParams();
+    if (params.search) query.set('search', params.search);
+    if (params.status) query.set('status', params.status === 'COMPLETED' ? 'TRIP_COMPLETED' : params.status);
+    if (params.driverId) query.set('driverId', params.driverId);
+    if (params.passengerId) query.set('passengerId', params.passengerId);
+    if (params.city) query.set('subcityId', params.city);
+    if (params.startDate) query.set('fromDate', params.startDate);
+    if (params.endDate) query.set('toDate', params.endDate);
+    query.set('page', String(params.page || 1));
+    query.set('limit', String(params.limit || 25));
+    query.set('sortBy', 'createdAt');
+    query.set('sortOrder', 'desc');
 
-    let filtered = ridesData.filter((r) => r.status === 'COMPLETED' || r.status === 'CANCELLED');
-
-    if (params.search) {
-      const q = params.search.toLowerCase().trim();
-      filtered = filtered.filter(
-        (r) =>
-          r.rideReference.toLowerCase().includes(q) ||
-          r.passengerName.toLowerCase().includes(q) ||
-          r.driverName.toLowerCase().includes(q) ||
-          r.vehiclePlate.toLowerCase().includes(q)
-      );
+    const res = await apiRequest<{
+      rides: Ride[];
+      pagination: { page: number; limit: number; total: number; totalPages: number };
+    }>(`/admin/rides/history?${query.toString()}`);
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Unable to retrieve ride history');
     }
 
-    if (params.status && params.status !== 'ALL') {
-      filtered = filtered.filter((r) => r.status === params.status);
-    }
-
-    if (params.driverId) {
-      filtered = filtered.filter((r) => r.driverId === params.driverId);
-    }
-
-    if (params.passengerId) {
-      filtered = filtered.filter((r) => r.passengerId === params.passengerId);
-    }
-
-    const page = params.page || 1;
-    const limit = params.limit || 10;
-    const total = filtered.length;
-    const totalPages = Math.ceil(total / limit) || 1;
-    const start = (page - 1) * limit;
-    const items = filtered.slice(start, start + limit);
-
-    return { items, total, page, limit, totalPages };
+    return {
+      items: res.data.rides,
+      total: res.data.pagination.total,
+      page: res.data.pagination.page,
+      limit: res.data.pagination.limit,
+      totalPages: res.data.pagination.totalPages,
+    };
   }
 
   static async getRideById(id: string): Promise<Ride | null> {
-    await new Promise((r) => setTimeout(r, 150));
-    return ridesData.find((r) => r.id === id || r.rideReference === id) || null;
+    const res = await apiRequest<Ride>(`/admin/rides/history/${encodeURIComponent(id)}`);
+    if (!res.success) {
+      if (res.error === 'Historical ride record not found') return null;
+      throw new Error(res.error || 'Unable to retrieve ride history detail');
+    }
+    return res.data || null;
   }
 
   /**
