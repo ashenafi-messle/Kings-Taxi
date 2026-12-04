@@ -762,6 +762,8 @@ model Payment {
   passenger           Passenger             @relation(fields: [passengerId], references: [id], onDelete: Restrict)
   earningLedger       DriverEarningLedger[]
 
+  @@index([paymentStatus, createdAt])
+
   @@index([passengerId, paymentStatus])
   @@index([transactionReference])
   @@index([paymentStatus])
@@ -1521,6 +1523,8 @@ model HotelBooking {
   inventoryReservations HotelInventoryReservation[]
 
   @@index([passengerId, bookingStatus])
+  @@index([bookingStatus, createdAt])
+  @@index([paymentStatus, createdAt])
   @@index([hotelId, checkInDate, checkOutDate])
   @@index([bookingReference])
   @@index([createdAt])
@@ -1915,6 +1919,8 @@ model HeritageTourBooking {
   payment         Payment?
 
   @@index([passengerId, bookingStatus])
+  @@index([bookingStatus, createdAt])
+  @@index([paymentStatus, createdAt])
   @@index([scheduledDate, bookingStatus])
   @@index([assignedVehicleId, scheduledDate, bookingStatus])
   @@index([packageId])
