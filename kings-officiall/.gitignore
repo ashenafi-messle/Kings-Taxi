@@ -1,0 +1,12 @@
+# Next.js generated output
+kings-officiall/.next/
+kings-officiall/node_modules/
+
+# Environment files
+kings-officiall/.env
+kings-officiall/.env.local
+kings-officiall/.env.*.local
+
+# Build output
+kings-officiall/out/
+kings-officiall/build/
