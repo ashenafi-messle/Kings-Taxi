@@ -1,7 +1,12 @@
 'use client';
 
 import { io, Socket } from 'socket.io-client';
-import { executeSingleFlightRefresh, getApiBaseUrl, getAuthToken } from './apiClient';
+import { executeSingleFlightRefresh, getApiBaseUrl } from './apiClient';
+
+function getAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('kt_admin_token');
+}
 
 export interface LiveRideSocketCallbacks {
   onConnect?: () => void;
