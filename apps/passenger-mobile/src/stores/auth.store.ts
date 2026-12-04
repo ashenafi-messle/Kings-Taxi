@@ -25,6 +25,8 @@ const AUTH_USER_KEY = 'kings_taxi_session_user';
 
 // Mutex promise to prevent concurrent refresh requests from colliding or double-consuming rotating tokens
 let activeRefreshPromise: Promise<boolean> | null = null;
+// Enforces fresh login on cold process launch while preserving in-process background/resume sessions
+let coldStartSessionCleared = false;
 
 const logoutCleanups: Array<() => void> = [];
 export const registerLogoutCleanup = (fn: () => void) => {
@@ -148,84 +150,51 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   loadInitialAuth: async () => {
     try {
-      // 1. Load remembered email from AsyncStorage
+      // 1. Always load remembered email from AsyncStorage (email only — never tokens or passwords)
       const savedEmail = await AsyncStorage.getItem(REMEMBERED_EMAIL_KEY);
       if (savedEmail) {
         set({ rememberedEmail: savedEmail, isEmailRemembered: true });
       }
 
-      // 2. Load secure session tokens
-      const storedToken = await SecureStorageUtil.getItem(AUTH_TOKEN_KEY);
-      const storedRefreshToken = await SecureStorageUtil.getItem(REFRESH_TOKEN_KEY);
-
-      // Load user profile from AsyncStorage first, with SecureStore fallback
-      let storedUserJson = await AsyncStorage.getItem(AUTH_USER_KEY);
-      if (!storedUserJson) {
-        storedUserJson = await SecureStorageUtil.getItem(AUTH_USER_KEY);
-      }
-
-      if (storedToken && storedUserJson) {
-        try {
-          const user = JSON.parse(storedUserJson);
-          set({
-            token: storedToken,
-            refreshToken: storedRefreshToken,
-            user,
-            isAuthenticated: true,
-            authStatus: 'AUTHENTICATED',
-            isSessionReady: true,
-          });
-
-          // Verify token freshness in background if real backend is active
-          if (!API_CONFIG.isMockAuth) {
-            AuthService.getCurrentPassenger(storedToken)
-              .then((res) => {
-                if (res.success && res.data) {
-                  set({ user: res.data });
-                  AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.data)).catch(() => null);
-                  SecureStorageUtil.setItem(AUTH_USER_KEY, JSON.stringify(res.data)).catch(() => null);
-                } else if (res.error?.includes('expired') || res.error?.includes('UNAUTHORIZED')) {
-                  // Attempt silent session refresh
-                  get().refreshSession();
-                }
-              })
-              .catch(() => null);
+      // 2. Enforce fresh login on cold OS process start (e.g. after swipe-away from Recents or termination).
+      // While the process remains alive in background, in-memory auth state is preserved.
+      if (!coldStartSessionCleared) {
+        coldStartSessionCleared = true;
+        await SecureStorageUtil.removeItem(AUTH_TOKEN_KEY).catch(() => null);
+        await SecureStorageUtil.removeItem(REFRESH_TOKEN_KEY).catch(() => null);
+        await SecureStorageUtil.removeItem(AUTH_USER_KEY).catch(() => null);
+        await AsyncStorage.removeItem(AUTH_USER_KEY).catch(() => null);
+        await AsyncStorage.removeItem('@kings_taxi_ride_history').catch(() => null);
+        logoutCleanups.forEach((cleanup) => {
+          try {
+            cleanup();
+          } catch {
+            // Non-blocking
           }
-          return;
-        } catch {
-          // Bad JSON in user cache
-        }
+        });
+        set({
+          user: null,
+          token: null,
+          refreshToken: null,
+          isAuthenticated: false,
+          authStatus: 'UNAUTHENTICATED',
+          isSessionReady: true,
+        });
+        return;
       }
 
-      // If token exists but user profile is missing from storage, fetch directly from backend
-      if (storedToken && !API_CONFIG.isMockAuth) {
-        try {
-          const meRes = await AuthService.getCurrentPassenger(storedToken);
-          if (meRes.success && meRes.data) {
-            await AsyncStorage.setItem(AUTH_USER_KEY, JSON.stringify(meRes.data)).catch(() => null);
-            set({
-              token: storedToken,
-              refreshToken: storedRefreshToken,
-              user: meRes.data,
-              isAuthenticated: true,
-              authStatus: 'AUTHENTICATED',
-              isSessionReady: true,
-            });
-            return;
-          }
-        } catch {
-          // Network or invalid token
-        }
-      }
-
+      // 3. Already initialized in this running process: keep current in-memory session state
+      const state = get();
       set({
-        isAuthenticated: false,
-        authStatus: 'UNAUTHENTICATED',
         isSessionReady: true,
+        authStatus: state.isAuthenticated && state.token ? 'AUTHENTICATED' : 'UNAUTHENTICATED',
       });
     } catch (e) {
-      console.warn('Failed to restore auth session:', e);
+      console.warn('Failed to initialize auth session:', e);
       set({
+        user: null,
+        token: null,
+        refreshToken: null,
         isAuthenticated: false,
         authStatus: 'UNAUTHENTICATED',
         isSessionReady: true,

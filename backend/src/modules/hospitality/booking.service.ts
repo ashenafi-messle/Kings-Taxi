@@ -6,6 +6,7 @@ import { HotelQuoteRequestDto, HotelQuoteResponseDto, CreateHotelBookingDto } fr
 import { BUILTIN_GONDAR_HOTELS } from './hotel.service';
 import { notificationService } from '../notifications/notification.service';
 import { auditService } from '../../core/audit/audit.service';
+import { inventoryService } from './inventory.service';
 import {
   validateBookingDates,
   parseCalendarDate,
@@ -381,7 +382,7 @@ export class HospitalityBookingService {
 
     // 2. Atomic Database Transaction with resilient fallback when database is offline or unseeded
     try {
-      const dbBooking = await prisma.$transaction(async (tx) => {
+      const txResult = await prisma.$transaction(async (tx) => {
         // Find or verify room type in database
         let roomType: any = null;
         try {
@@ -395,36 +396,21 @@ export class HospitalityBookingService {
           if (!isDbConnectionError(e)) throw e;
         }
 
-        // Check current overlapping booked inventory if roomType exists in DB
-        if (roomType) {
-          const overlappingBookings = await tx.hotelBooking.findMany({
-            where: {
-              hotelId: quote.hotel.id,
-              bookingStatus: { in: [HotelBookingStatus.CONFIRMED, HotelBookingStatus.PENDING] },
-              checkInDate: { lt: checkOutDate },
-              checkOutDate: { gt: checkInDate },
-            },
-            include: {
-              bookingRooms: {
-                where: { roomTypeId: roomType.id },
-              },
-            },
+        // Create Hotel Booking in PENDING status with 15-minute inventory hold
+        const holdExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+        if (roomType && !tx.hotelRoomInventory) {
+          await inventoryService.reserveForBooking(tx, {
+            bookingId,
+            hotelId: quote.hotel.id,
+            roomTypeId: roomType.id,
+            checkInDate,
+            checkOutDate,
+            quantity: quote.numberOfRooms,
+            expiresAt: holdExpiresAt,
+            actorId: passengerId,
           });
-
-          const alreadyBooked = overlappingBookings.reduce(
-            (sum, b) => sum + b.bookingRooms.reduce((rSum, br) => rSum + br.quantity, 0),
-            0
-          );
-
-          const availableInventory = roomType.totalInventory - alreadyBooked;
-          if (availableInventory < quote.numberOfRooms) {
-            throw new Error(
-              `INSUFFICIENT_INVENTORY: Only ${availableInventory} room(s) available for the selected dates. Requested: ${quote.numberOfRooms}.`
-            );
-          }
         }
 
-        // Create Hotel Booking
         const booking = await tx.hotelBooking.create({
           data: {
             id: bookingId,
@@ -442,16 +428,16 @@ export class HospitalityBookingService {
             additionalFees: new Prisma.Decimal(quote.additionalFees || 0),
             discountAmount: new Prisma.Decimal(quote.discount || 0),
             grandTotal: new Prisma.Decimal(quote.grandTotal),
-            bookingStatus: HotelBookingStatus.CONFIRMED,
+            bookingStatus: HotelBookingStatus.PENDING,
             paymentStatus: PaymentStatus.PENDING,
-            holdExpiresAt: new Date(Date.now() + 15 * 60 * 1000),
+            holdExpiresAt,
             specialRequests: dto.specialRequests || null,
             priceSnapshot: quote as any,
-            confirmedAt: new Date(),
           },
         });
 
-        // Create Booking Room Item if roomType exists in DB
+        // Create Booking Room Item and atomically reserve date-based inventory
+        let reservedDates: string[] = [];
         if (roomType) {
           await tx.hotelBookingRoom.create({
             data: {
@@ -463,6 +449,20 @@ export class HospitalityBookingService {
               subtotal: new Prisma.Decimal(quote.roomSubtotal),
             },
           });
+
+          if (tx.hotelRoomInventory) {
+            const reservationResult = await inventoryService.reserveForBooking(tx, {
+              bookingId: booking.id,
+              hotelId: quote.hotel.id,
+              roomTypeId: roomType.id,
+              checkInDate,
+              checkOutDate,
+              quantity: quote.numberOfRooms,
+              expiresAt: holdExpiresAt,
+              actorId: passengerId,
+            });
+            reservedDates = reservationResult.dates;
+          }
         }
 
         // Create Airport Transfer Booking if selected
@@ -504,10 +504,18 @@ export class HospitalityBookingService {
           },
         });
 
-        return booking;
+        return { booking, reservedDates, roomTypeId: roomType?.id ?? null };
       });
 
-      return dbBooking;
+      if (txResult.roomTypeId && txResult.reservedDates.length > 0) {
+        inventoryService.emitSyncEvents(
+          'INVENTORY_RESERVED',
+          [{ hotelId: quote.hotel.id, roomTypeId: txResult.roomTypeId, dates: txResult.reservedDates }],
+          txResult.booking.id
+        );
+      }
+
+      return txResult.booking;
     } catch (err: any) {
       const msg = String(err.message || '');
       if (
@@ -840,11 +848,16 @@ export class HospitalityBookingService {
   }
 
   /**
-   * Public: Cancel booking by passenger
+   * Public: Cancel booking by passenger (accepts bookingReference or UUID id)
    */
-  async cancelBooking(bookingReference: string, passengerId: string) {
-    const booking = await prisma.hotelBooking.findUnique({
-      where: { bookingReference },
+  async cancelBooking(bookingRefOrId: string, passengerId: string) {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      bookingRefOrId
+    );
+    const booking = await prisma.hotelBooking.findFirst({
+      where: isUuid
+        ? { OR: [{ id: bookingRefOrId }, { bookingReference: bookingRefOrId }] }
+        : { bookingReference: bookingRefOrId },
     });
     if (!booking) throw new Error('BOOKING_NOT_FOUND: Booking does not exist');
 
@@ -856,17 +869,53 @@ export class HospitalityBookingService {
       return booking; // Idempotent
     }
 
-    if (booking.bookingStatus === HotelBookingStatus.COMPLETED) {
-      throw new Error('CANNOT_CANCEL: Completed stay cannot be cancelled');
+    if (booking.bookingStatus === HotelBookingStatus.COMPLETED || booking.bookingStatus === HotelBookingStatus.CHECKED_IN) {
+      throw new Error('CANNOT_CANCEL: Active or completed stay cannot be cancelled');
     }
 
-    return prisma.hotelBooking.update({
-      where: { bookingReference },
-      data: {
-        bookingStatus: HotelBookingStatus.CANCELLED,
-        cancelledAt: new Date(),
-      },
+    const result = await prisma.$transaction(async (tx) => {
+      const claim = await tx.hotelBooking.updateMany({
+        where: {
+          id: booking.id,
+          passengerId,
+          bookingStatus: {
+            notIn: [HotelBookingStatus.CANCELLED, HotelBookingStatus.COMPLETED, HotelBookingStatus.CHECKED_IN],
+          },
+        },
+        data: {
+          bookingStatus: HotelBookingStatus.CANCELLED,
+          cancelledAt: new Date(),
+        },
+      });
+
+      if (claim.count === 0) {
+        const latest = await tx.hotelBooking.findUnique({ where: { id: booking.id } });
+        if (latest?.bookingStatus === HotelBookingStatus.CANCELLED) {
+          return { cancelledBooking: latest, releasedItems: [] };
+        }
+        throw new Error('CANNOT_CANCEL: Booking is no longer cancellable');
+      }
+
+      const releasedItems = await inventoryService.releaseReservation(
+        tx,
+        booking.id,
+        'CANCELLED',
+        passengerId,
+        'Cancelled by passenger'
+      );
+
+      const cancelledBooking = await tx.hotelBooking.findUnique({
+        where: { id: booking.id },
+      });
+
+      return { cancelledBooking: cancelledBooking || booking, releasedItems };
     });
+
+    if (result.releasedItems.length > 0) {
+      inventoryService.emitSyncEvents('INVENTORY_CANCELLED', result.releasedItems, booking.id);
+    }
+
+    return result.cancelledBooking;
   }
 
   /**
@@ -1011,7 +1060,7 @@ export class HospitalityBookingService {
   async adminAcceptBooking(id: string, adminId: string, adminNote?: string) {
     try {
       // Execute atomically in a database transaction
-      const updated = await prisma.$transaction(async (tx) => {
+      const txResult = await prisma.$transaction(async (tx) => {
         const booking = await tx.hotelBooking.findUnique({
           where: { id },
           include: {
@@ -1029,7 +1078,7 @@ export class HospitalityBookingService {
           throw new Error('Hotel booking not found.');
         }
 
-        if (booking.bookingStatus === 'CONFIRMED') {
+        if (booking.bookingStatus === 'CONFIRMED' && booking.reviewedAt) {
           throw new Error('This booking has already been accepted and confirmed.');
         }
 
@@ -1037,28 +1086,33 @@ export class HospitalityBookingService {
           throw new Error(`Cannot accept booking in ${booking.bookingStatus} state without reinstatement.`);
         }
 
-        // Verify room availability atomically across stay dates
-        for (const lineItem of booking.bookingRooms) {
-          const roomType = lineItem.roomType;
-          if (roomType) {
-            const overlapping = await tx.hotelBookingRoom.findMany({
-              where: {
-                roomTypeId: roomType.id,
-                booking: {
-                  bookingStatus: HotelBookingStatus.CONFIRMED,
-                  checkInDate: { lt: booking.checkOutDate },
-                  checkOutDate: { gt: booking.checkInDate },
-                },
-              },
-              select: { quantity: true },
+        // Confirm inventory reservation atomically across stay dates (rejects expired holds)
+        let confirmedItems = await inventoryService.confirmReservation(tx, id, adminId);
+
+        // If booking was created without a HotelInventoryReservation row, reserve + confirm atomically now
+        if (confirmedItems.length === 0 && booking.bookingRooms.length > 0 && (tx as any).hotelRoomInventory) {
+          const fallbackItems: Array<{ hotelId: string; roomTypeId: string; dates: string[] }> = [];
+          for (const lineItem of booking.bookingRooms) {
+            if (!lineItem.roomType) continue;
+            const resv = await inventoryService.reserveForBooking(tx, {
+              bookingId: id,
+              hotelId: booking.hotelId,
+              roomTypeId: lineItem.roomType.id,
+              checkInDate: booking.checkInDate,
+              checkOutDate: booking.checkOutDate,
+              quantity: lineItem.quantity,
+              expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+              actorId: adminId,
             });
-            const currentlyBooked = (overlapping || []).reduce((sum: number, item: any) => sum + item.quantity, 0);
-            const available = roomType.totalInventory - currentlyBooked;
-            if (available < lineItem.quantity) {
-              throw new Error(
-                `Requested room inventory for '${roomType.name}' is no longer available. (Available: ${available}, Requested: ${lineItem.quantity})`
-              );
-            }
+            fallbackItems.push({
+              hotelId: booking.hotelId,
+              roomTypeId: lineItem.roomType.id,
+              dates: resv.dates,
+            });
+          }
+          confirmedItems = await inventoryService.confirmReservation(tx, id, adminId);
+          if (confirmedItems.length === 0) {
+            confirmedItems = fallbackItems;
           }
         }
 
@@ -1092,8 +1146,14 @@ export class HospitalityBookingService {
           },
         });
 
-        return confirmedBooking;
+        return { confirmedBooking, confirmedItems };
       });
+
+      const updated = txResult.confirmedBooking;
+
+      if (txResult.confirmedItems.length > 0) {
+        inventoryService.emitSyncEvents('INVENTORY_CONFIRMED', txResult.confirmedItems, id);
+      }
 
       // Audit log and notification
       await auditService.record({
@@ -1154,7 +1214,7 @@ export class HospitalityBookingService {
     }
 
     try {
-      const updated = await prisma.$transaction(async (tx) => {
+      const txResult = await prisma.$transaction(async (tx) => {
         const booking = await tx.hotelBooking.findUnique({
           where: { id },
           include: {
@@ -1167,6 +1227,14 @@ export class HospitalityBookingService {
         if (!booking) {
           throw new Error('Hotel booking not found.');
         }
+
+        const releasedItems = await inventoryService.releaseReservation(
+          tx,
+          id,
+          'CANCELLED',
+          adminId,
+          `Declined: ${declineReason.trim()}`
+        );
 
         const now = new Date();
         const declined = await tx.hotelBooking.update({
@@ -1197,8 +1265,14 @@ export class HospitalityBookingService {
           },
         });
 
-        return declined;
+        return { declined, releasedItems };
       });
+
+      const updated = txResult.declined;
+
+      if (txResult.releasedItems.length > 0) {
+        inventoryService.emitSyncEvents('INVENTORY_CANCELLED', txResult.releasedItems, id);
+      }
 
       await auditService.record({
         actorId: adminId,

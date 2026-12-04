@@ -1,33 +1,28 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Building2, Briefcase, ArrowLeft, Save, AlertCircle } from 'lucide-react';
+import { Building2, ArrowLeft, Save, AlertCircle } from 'lucide-react';
 import { PageHeader } from '../../../../components/common/PageHeader';
+import { ImageUploadSingle } from '../../../../components/common/ImageUploadSingle';
 import { HotelService } from '../../../../services/hotelService';
-import { HotelPartner } from '../../../../types';
 
 export default function NewHotelPage() {
   const router = useRouter();
-  const [partners, setPartners] = useState<HotelPartner[]>([]);
   const [formData, setFormData] = useState({
     name: '',
-    partnerId: '',
-    category: 'BOUTIQUE_HERITAGE',
     city: 'Gondar',
     address: '',
     starRating: 4,
     phone: '+251 58 ',
     email: '',
     description: '',
+    heroImage: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800',
+    publishImmediately: true,
   });
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    HotelService.getPartners({ limit: 50 }).then((res) => setPartners(res.items)).catch(console.error);
-  }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -85,7 +80,7 @@ export default function NewHotelPage() {
             <div className="card-header bg-white border-bottom border-light p-3">
               <div className="d-flex align-items-center gap-2">
                 <Building2 size={18} className="text-gold" />
-                <h3 className="h6 fw-bold text-obsidian mb-0">Hotel Partner Information</h3>
+                <h3 className="h6 fw-bold text-obsidian mb-0">Hotel Information</h3>
               </div>
             </div>
 
@@ -131,42 +126,6 @@ export default function NewHotelPage() {
                   </div>
 
                   <div className="col-12 col-md-6">
-                    <label className="form-label text-sm fw-medium text-obsidian mb-1">
-                      Partner Organization
-                    </label>
-                    <select
-                      name="partnerId"
-                      value={formData.partnerId}
-                      onChange={handleChange}
-                      className="form-select form-select-sm py-2 shadow-none"
-                    >
-                      <option value="">-- Direct / Kings Taxi Hospitality --</option>
-                      {partners.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.businessName} ({p.partnerCode})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="col-12 col-md-6">
-                    <label className="form-label text-sm fw-medium text-obsidian mb-1">
-                      Hospitality Category *
-                    </label>
-                    <select
-                      name="category"
-                      value={formData.category}
-                      onChange={handleChange}
-                      className="form-select form-select-sm py-2 shadow-none"
-                    >
-                      <option value="BOUTIQUE_HERITAGE">Boutique Heritage Hotel</option>
-                      <option value="LUXURY_5_STAR">5-Star Luxury Resort</option>
-                      <option value="BUSINESS_4_STAR">4-Star Business & Conference</option>
-                      <option value="RESORT_LODGE">Highland Eco Resort & Lodge</option>
-                    </select>
-                  </div>
-
-                  <div className="col-12 col-md-6">
                     <label className="form-label text-sm fw-medium text-obsidian mb-1">City *</label>
                     <select
                       name="city"
@@ -182,7 +141,7 @@ export default function NewHotelPage() {
                     </select>
                   </div>
 
-                  <div className="col-12">
+                  <div className="col-12 col-md-6">
                     <label className="form-label text-sm fw-medium text-obsidian mb-1">
                       Street Address & Landmark *
                     </label>
@@ -237,6 +196,41 @@ export default function NewHotelPage() {
                       placeholder="Describe the hotel location, view of the castles or mountains..."
                       className="form-control form-control-sm shadow-none"
                     />
+                  </div>
+
+                  <div className="col-12">
+                    <ImageUploadSingle
+                      label="Hotel Cover Image"
+                      helperText="Select or drag a JPEG, JPG, PNG or WebP image from your computer (up to 8MB). Uploads to Cloudinary and displays as the hotel cover on mobile cards and headers."
+                      value={formData.heroImage}
+                      onChange={(imageUri) => setFormData((prev) => ({ ...prev, heroImage: imageUri }))}
+                      onRemove={() => setFormData((prev) => ({ ...prev, heroImage: '' }))}
+                    />
+                  </div>
+
+                  <div className="col-12">
+                    <div className="form-check form-switch p-3 bg-light rounded-3 border">
+                      <input
+                        className="form-check-input ms-0 me-2"
+                        type="checkbox"
+                        role="switch"
+                        id="publishImmediately"
+                        name="publishImmediately"
+                        checked={formData.publishImmediately}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            publishImmediately: e.target.checked,
+                          }))
+                        }
+                      />
+                      <label className="form-check-label fw-semibold text-obsidian small" htmlFor="publishImmediately">
+                        Publish immediately to Kings Taxi mobile app
+                      </label>
+                      <div className="text-muted text-xs mt-1">
+                        When enabled, this hotel will be approved and immediately visible to passengers in the mobile app.
+                      </div>
+                    </div>
                   </div>
                 </div>
 

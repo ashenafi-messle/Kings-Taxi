@@ -5,7 +5,7 @@ import { heritageTourBookingService } from '../heritage/booking.service';
 import { fallbackHotelBookingsCache } from '../hospitality/booking.service';
 
 export type BookingType = 'RIDE' | 'HOTEL' | 'LOUNGE' | 'HERITAGE';
-export type NormalizedBookingStatus = 'PENDING' | 'CONFIRMED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+export type NormalizedBookingStatus = 'PENDING' | 'CONFIRMED' | 'IN_PROGRESS' | 'COMPLETED' | 'DECLINED' | 'CANCELLED';
 export type UnifiedPaymentStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED' | 'REFUNDED';
 
 export interface PassengerBookingHistoryQuery {
@@ -25,6 +25,7 @@ export interface UnifiedBookingSummaryDetails {
   destinationLocation?: string;
   driverName?: string | null;
   driverPhone?: string | null;
+  driverAvatar?: string | null;
   driverRating?: number | null;
   vehicleModel?: string | null;
   plateNumber?: string | null;
@@ -85,6 +86,8 @@ export interface UnifiedBookingItem {
   paymentStatus: UnifiedPaymentStatus;
   currency: string;
   totalAmount: number;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
   summaryDetails: UnifiedBookingSummaryDetails;
 }
 
@@ -138,13 +141,15 @@ export function normalizeBookingStatus(type: BookingType, rawStatus: string): No
   const s = (rawStatus || '').toUpperCase();
   if (type === 'RIDE') {
     if (s === 'TRIP_COMPLETED') return 'COMPLETED';
-    if (s === 'CANCELLED') return 'CANCELLED';
+    if (['CANCELLED', 'REJECTED', 'EXPIRED'].includes(s)) return 'CANCELLED';
     if (['TRIP_STARTED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED'].includes(s)) return 'IN_PROGRESS';
     if (s === 'DRIVER_ASSIGNED') return 'CONFIRMED';
     return 'PENDING';
   } else if (type === 'HOTEL') {
     if (s === 'COMPLETED') return 'COMPLETED';
     if (s === 'CONFIRMED') return 'CONFIRMED';
+    if (s === 'CHECKED_IN') return 'IN_PROGRESS';
+    if (s === 'DECLINED') return 'DECLINED';
     if (['CANCELLED', 'REJECTED', 'EXPIRED'].includes(s)) return 'CANCELLED';
     return 'PENDING';
   } else if (type === 'LOUNGE') {
@@ -157,6 +162,7 @@ export function normalizeBookingStatus(type: BookingType, rawStatus: string): No
     if (s === 'COMPLETED') return 'COMPLETED';
     if (['CONFIRMED', 'GUIDE_ASSIGNED', 'VEHICLE_ASSIGNED'].includes(s)) return 'CONFIRMED';
     if (s === 'IN_PROGRESS') return 'IN_PROGRESS';
+    if (s === 'DECLINED') return 'DECLINED';
     if (['CANCELLED', 'REJECTED'].includes(s)) return 'CANCELLED';
     return 'PENDING';
   }
@@ -172,6 +178,11 @@ export function resolveStatusFilter(type: BookingType, requestedStatus?: string)
     if (type === 'LOUNGE') return ['COMPLETED'];
     if (type === 'HERITAGE') return ['COMPLETED'];
   }
+  if (s === 'DECLINED') {
+    if (type === 'HOTEL') return ['DECLINED'];
+    if (type === 'HERITAGE') return ['DECLINED', 'REJECTED'];
+    return [];
+  }
   if (s === 'CANCELLED') {
     if (type === 'RIDE') return ['CANCELLED'];
     if (type === 'HOTEL') return ['CANCELLED', 'REJECTED', 'EXPIRED'];
@@ -180,7 +191,7 @@ export function resolveStatusFilter(type: BookingType, requestedStatus?: string)
   }
   if (s === 'IN_PROGRESS') {
     if (type === 'RIDE') return ['TRIP_STARTED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED'];
-    if (type === 'HOTEL') return [];
+    if (type === 'HOTEL') return ['CHECKED_IN'];
     if (type === 'LOUNGE') return [];
     if (type === 'HERITAGE') return ['IN_PROGRESS'];
   }
@@ -392,11 +403,14 @@ export class PassengerBookingHistoryService {
                 paymentStatus: (b.payment?.paymentStatus || 'PENDING') as UnifiedPaymentStatus,
                 currency: b.currency || 'ETB',
                 totalAmount: fare,
+                cancelledAt: b.cancelledAt ? b.cancelledAt.toISOString() : null,
+                cancellationReason: b.cancellationReason || null,
                 summaryDetails: {
                   pickupLocation: b.pickupLocation,
                   destinationLocation: b.destinationLocation,
                   driverName: b.driver?.fullName,
                   driverPhone: b.driver?.phoneNumber,
+                  driverAvatar: b.driver?.profileImage || null,
                   driverRating: b.driver?.rating ? Number(b.driver.rating) : null,
                   vehicleModel: b.vehicle?.vehicleModel,
                   plateNumber: b.vehicle?.plateNumber,
@@ -497,6 +511,8 @@ export class PassengerBookingHistoryService {
                 paymentStatus: (h.payment?.paymentStatus || h.paymentStatus || 'PENDING') as UnifiedPaymentStatus,
                 currency: h.currency || 'ETB',
                 totalAmount: Number(h.grandTotal) || 0,
+                cancelledAt: h.cancelledAt ? h.cancelledAt.toISOString() : null,
+                cancellationReason: null,
                 summaryDetails: {
                   hotelName: h.hotel?.name,
                   hotelCity: h.hotel?.city,
@@ -699,6 +715,8 @@ export class PassengerBookingHistoryService {
                 paymentStatus: (t.payment?.paymentStatus || t.paymentStatus || 'PENDING') as UnifiedPaymentStatus,
                 currency: t.currency || 'ETB',
                 totalAmount: Number(t.totalAmount) || 0,
+                cancelledAt: t.cancelledAt ? t.cancelledAt.toISOString() : null,
+                cancellationReason: t.cancellationReason || null,
                 summaryDetails: {
                   packageName: t.package?.name,
                   vehicleOptionName: t.vehicleOption?.displayName,

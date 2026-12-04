@@ -26,14 +26,16 @@ import {
   Sparkles,
 } from 'lucide-react-native';
 import { theme } from '../../src/theme';
-import { AppHeader, PrimaryButton } from '../../src/components';
+import { AppHeader, DriverAvatar, InteractiveMap, PrimaryButton } from '../../src/components';
 import { useRideStore, useAuthStore } from '../../src/stores';
-import { SubcityInfo, PublicDriverInfo } from '../../src/types';
+import { passengerRideSocket } from '../../src/services/passengerRideSocket';
+import { GONDAR_LOCATIONS, RideService } from '../../src/services/ride.service';
+import { AddressLocation, SubcityInfo, PublicDriverInfo } from '../../src/types';
 import { formatETB } from '../../src/utils/currency';
 
 export default function RideBookingScreen() {
   const router = useRouter();
-  const { user } = useAuthStore();
+  const { user, isAuthenticated, token } = useAuthStore();
   const {
     subcities,
     selectedSubcity,
@@ -52,6 +54,16 @@ export default function RideBookingScreen() {
     setAdditionalInstructions,
     requestOnDemandRide,
   } = useRideStore();
+
+  const [previewPickup, setPreviewPickup] = useState<AddressLocation>(GONDAR_LOCATIONS[0]);
+  const [previewDest, setPreviewDest] = useState<AddressLocation | null>(GONDAR_LOCATIONS[1]);
+  const [previewRoute, setPreviewRoute] = useState<{
+    coordinates: Array<{ latitude: number; longitude: number }>;
+    plannedDistanceMeters: number;
+    estimatedDurationSeconds: number;
+    estimatedFare?: number;
+  } | null>(null);
+  const [isLoadingRoute, setIsLoadingRoute] = useState(false);
 
   // Load subcities and prefill passenger phone on mount
   useEffect(() => {
@@ -72,6 +84,75 @@ export default function RideBookingScreen() {
     const backSub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
     return () => backSub.remove();
   }, []);
+
+  // Subscribe to live driver availability updates for the active subcity (debounced)
+  useEffect(() => {
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const disconnect = passengerRideSocket.connect({
+      onDriverAvailabilityChanged: (payload) => {
+        const activeSubcityId = useRideStore.getState().selectedSubcity?.id;
+        if (!activeSubcityId) return;
+        if (
+          Array.isArray(payload?.subcities) &&
+          payload.subcities.length > 0 &&
+          !payload.subcities.some((s) => s.id === activeSubcityId)
+        ) {
+          return;
+        }
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => {
+          useRideStore.getState().fetchDrivers(activeSubcityId, true);
+        }, 1500);
+      },
+    });
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      disconnect();
+    };
+  }, []);
+
+  // Calculate real ORS road route preview when pickup & destination change (authenticated + debounced)
+  useEffect(() => {
+    if (!previewPickup || !previewDest || (!isAuthenticated && !token)) {
+      setPreviewRoute(null);
+      setIsLoadingRoute(false);
+      return;
+    }
+    let active = true;
+    setIsLoadingRoute(true);
+    const debounceTimer = setTimeout(() => {
+      RideService.calculatePreviewRoute({
+        startLatitude: previewPickup.coordinates.latitude,
+        startLongitude: previewPickup.coordinates.longitude,
+        endLatitude: previewDest.coordinates.latitude,
+        endLongitude: previewDest.coordinates.longitude,
+      })
+        .then((res) => {
+          if (!active) return;
+          if (res.success && res.data && Array.isArray(res.data.coordinates)) {
+            setPreviewRoute({
+              coordinates: res.data.coordinates,
+              plannedDistanceMeters: res.data.plannedDistanceMeters || 0,
+              estimatedDurationSeconds: res.data.estimatedDurationSeconds || 0,
+              estimatedFare: res.data.estimatedFareBreakdown?.totalFare,
+            });
+          } else {
+            setPreviewRoute(null);
+          }
+        })
+        .catch(() => {
+          if (active) setPreviewRoute(null);
+        })
+        .finally(() => {
+          if (active) setIsLoadingRoute(false);
+        });
+    }, 350);
+
+    return () => {
+      active = false;
+      clearTimeout(debounceTimer);
+    };
+  }, [previewPickup.id, previewDest?.id, isAuthenticated, token]);
 
   const handleRequestRide = async () => {
     const ok = await requestOnDemandRide();
@@ -139,6 +220,48 @@ export default function RideBookingScreen() {
           </ScrollView>
         )}
 
+        {/* 1b. OpenFreeMap + ORS Route Preview */}
+        <View style={styles.inputCard}>
+          <View style={styles.inputHeaderRow}>
+            <Text style={styles.inputLabel}>Route &amp; Fare Preview (OpenFreeMap • ORS)</Text>
+            {isLoadingRoute && <ActivityIndicator size="small" color={theme.colors.primaryDark} />}
+          </View>
+          <InteractiveMap
+            pickupCoords={previewPickup.coordinates}
+            destinationCoords={previewDest?.coordinates}
+            plannedRoute={previewRoute?.coordinates}
+            height={190}
+            style={{ marginBottom: 10 }}
+          />
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+            {GONDAR_LOCATIONS.map((loc) => {
+              const selected = previewDest?.id === loc.id;
+              return (
+                <TouchableOpacity
+                  key={loc.id}
+                  onPress={() => setPreviewDest(selected ? null : loc)}
+                  style={[styles.subcityChip, selected && styles.subcityChipSelected, { marginRight: 8 }]}
+                >
+                  <Text style={[styles.subcityChipText, selected && styles.subcityChipTextSelected]}>
+                    To: {loc.title.split('—')[0].trim()}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          {previewRoute ? (
+            <Text style={styles.inputHelperText}>
+              Planned Road Distance: {(previewRoute.plannedDistanceMeters / 1000).toFixed(2)} km • Est. Duration:{' '}
+              {Math.max(1, Math.round(previewRoute.estimatedDurationSeconds / 60))} mins
+              {previewRoute.estimatedFare ? ` • Est. Fare: ${formatETB(previewRoute.estimatedFare)}` : ''}
+            </Text>
+          ) : (
+            <Text style={styles.inputHelperText}>
+              Select a destination above to preview the road route and estimated fare.
+            </Text>
+          )}
+        </View>
+
         {/* 2. Passenger Verified Contact Phone */}
         <View style={styles.inputCard}>
           <View style={styles.inputHeaderRow}>
@@ -200,7 +323,7 @@ export default function RideBookingScreen() {
           <View style={styles.emptyDriversBox}>
             <Text style={styles.emptyDriversTitle}>No Drivers Currently Online</Text>
             <Text style={styles.emptyDriversSubtitle}>
-              You can still submit your ride request. The first driver to come online will be dispatched immediately.
+              No drivers are online in this subcity right now. This list updates automatically as soon as a driver goes online.
             </Text>
           </View>
         ) : (
@@ -215,13 +338,7 @@ export default function RideBookingScreen() {
                   activeOpacity={0.85}
                 >
                   <View style={styles.driverLeft}>
-                    {driver.profileImage ? (
-                      <Image source={{ uri: driver.profileImage }} style={styles.driverAvatar} />
-                    ) : (
-                      <View style={styles.driverAvatarPlaceholder}>
-                        <User size={20} color={theme.colors.primaryDark} />
-                      </View>
-                    )}
+                    <DriverAvatar uri={driver.profileImage} size={46} />
                     <View style={styles.driverMeta}>
                       <View style={styles.driverNameRow}>
                         <Text style={styles.driverFullName}>{driver.fullName}</Text>
@@ -290,7 +407,7 @@ export default function RideBookingScreen() {
         <PrimaryButton
           title={isBookingRide ? 'Submitting Request...' : 'Request Kings Taxi'}
           onPress={handleRequestRide}
-          disabled={isBookingRide || !selectedSubcity}
+          disabled={isBookingRide || !selectedSubcity || !selectedDriver}
           icon={<Car size={20} color="#FFFFFF" />}
           style={styles.requestBtn}
         />

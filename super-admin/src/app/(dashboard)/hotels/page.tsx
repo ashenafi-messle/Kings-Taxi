@@ -24,28 +24,58 @@ export default function HotelsPage() {
   const router = useRouter();
   const [hotels, setHotels] = useState<Hotel[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [error, setError] = useState<string | null>(null);
   const [cityFilter, setCityFilter] = useState('ALL');
+  const [sseConnected, setSseConnected] = useState(false);
 
-  const fetchHotels = async () => {
-    setIsLoading(true);
+  const fetchHotels = async (silent = false) => {
+    if (!silent) setIsLoading(true);
+    setError(null);
     try {
       const res = await HotelService.getHotels({
-        category: categoryFilter,
         city: cityFilter,
         limit: 100,
       });
       setHotels(res.items);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load hotels:', err);
+      if (!silent) {
+        setError(err?.message || 'Unable to load partner hotels from the server.');
+      }
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   };
 
   useEffect(() => {
     fetchHotels();
-  }, [categoryFilter, cityFilter]);
+  }, [cityFilter]);
+
+  useEffect(() => {
+    const unsubscribe = HotelService.subscribeInventoryEvents(
+      undefined,
+      () => {
+        fetchHotels(true);
+      },
+      (connected) => setSseConnected(connected)
+    );
+
+    const onFocus = () => fetchHotels(true);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [cityFilter]);
+
+  useEffect(() => {
+    if (sseConnected) return;
+    const pollTimer = setInterval(() => {
+      fetchHotels(true);
+    }, 30000);
+    return () => clearInterval(pollTimer);
+  }, [sseConnected, cityFilter]);
 
   const columns: Column<Hotel>[] = [
     {
@@ -62,11 +92,6 @@ export default function HotelsPage() {
           </div>
           <div>
             <div className="fw-bold text-obsidian text-sm">{h.name || 'Unnamed Hotel'}</div>
-            {h.partner?.businessName && (
-              <div className="text-gold text-xs d-flex align-items-center gap-1">
-                <span>{h.partner.businessName}</span>
-              </div>
-            )}
             <div className="text-muted text-xs d-flex align-items-center gap-1 mt-0.5">
               <MapPin size={12} />
               <span>
@@ -79,17 +104,12 @@ export default function HotelsPage() {
     },
     {
       key: 'starRating',
-      header: 'Rating & Tier',
+      header: 'Star Rating',
       sortable: true,
       render: (h) => (
-        <div>
-          <div className="d-flex align-items-center gap-1 text-sm fw-semibold">
-            <Star size={14} className="text-gold fill-gold" />
-            <span>{h.starRating ?? 4} Stars</span>
-          </div>
-          <span className="badge bg-light text-dark border mt-1 text-xs">
-            {h.categoryLabel || (h.category ? String(h.category).replace(/_/g, ' ') : 'Boutique Hotel')}
-          </span>
+        <div className="d-flex align-items-center gap-1 text-sm fw-semibold">
+          <Star size={14} className="text-gold fill-gold" />
+          <span>{h.starRating ?? 4} Stars</span>
         </div>
       ),
     },
@@ -131,7 +151,16 @@ export default function HotelsPage() {
       key: 'status',
       header: 'Status',
       sortable: true,
-      render: (h) => <StatusBadge status={h.status || 'ACTIVE'} size="sm" />,
+      render: (h) => (
+        <div className="d-flex align-items-center gap-1.5">
+          <StatusBadge status={h.status || (h.publicationStatus === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT')} size="sm" />
+          {h.status === 'PUBLISHED' ? (
+            <span className="badge bg-success-subtle text-success text-xs">Live on App</span>
+          ) : (
+            <span className="badge bg-warning-subtle text-warning text-xs">Draft</span>
+          )}
+        </div>
+      ),
     },
     {
       key: 'actions',
@@ -139,6 +168,31 @@ export default function HotelsPage() {
       align: 'right',
       render: (h) => (
         <div className="d-flex align-items-center justify-content-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+          {h.status === 'PUBLISHED' ? (
+            <button
+              type="button"
+              className="btn btn-outline-warning btn-sm py-1 px-2 text-xs"
+              title="Unpublish from passenger mobile app"
+              onClick={async () => {
+                await HotelService.unpublishHotel(h.id);
+                fetchHotels();
+              }}
+            >
+              Unpublish
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-gold btn-sm py-1 px-2 text-xs fw-semibold"
+              title="Publish to passenger mobile app"
+              onClick={async () => {
+                await HotelService.publishHotel(h.id);
+                fetchHotels();
+              }}
+            >
+              Publish
+            </button>
+          )}
           <Link
             href={`/hotels/${h.id}`}
             className="btn btn-light btn-sm p-1.5 text-secondary hover-gold border-0"
@@ -177,6 +231,15 @@ export default function HotelsPage() {
         }
       />
 
+      {error && (
+        <div className="alert alert-danger d-flex align-items-center justify-content-between py-2.5 px-3 mb-3 rounded-3 text-sm">
+          <span>{error}</span>
+          <button type="button" className="btn btn-outline-danger btn-sm" onClick={() => fetchHotels(false)}>
+            Retry
+          </button>
+        </div>
+      )}
+
       <DataTable
         columns={columns}
         data={hotels}
@@ -194,19 +257,10 @@ export default function HotelsPage() {
               options={[
                 { value: 'ALL', label: 'All Cities' },
                 { value: 'Gondar', label: 'Gondar' },
+                { value: 'Addis Ababa', label: 'Addis Ababa' },
                 { value: 'Bahir Dar', label: 'Bahir Dar' },
                 { value: 'Lalibela', label: 'Lalibela' },
-              ]}
-            />
-            <FilterDropdown
-              label="Tier"
-              value={categoryFilter}
-              onChange={setCategoryFilter}
-              options={[
-                { value: 'ALL', label: 'All Categories' },
-                { value: 'LUXURY_RESORT', label: 'Luxury Resort' },
-                { value: 'HISTORIC_HERITAGE', label: 'Historic Heritage' },
-                { value: 'BOUTIQUE', label: 'Boutique Hotel' },
+                { value: 'Hawassa', label: 'Hawassa' },
               ]}
             />
           </div>

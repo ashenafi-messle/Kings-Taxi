@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { tripController } from './trip.controller';
 import { authenticateToken, requireRole } from '../../core/middleware/auth.middleware';
+import { gpsRateLimiter, routeRateLimiter } from '../../core/middleware/rateLimiter';
 import { ApiResponse } from '../../core/response/apiResponse';
 
 export const tripRouter = Router();
@@ -17,12 +18,17 @@ tripRouter.get('/status', (_req: Request, res: Response) => {
   );
 });
 
+// Preview road route calculation (before booking creation)
+tripRouter.post('/route/calculate', authenticateToken, routeRateLimiter, (req, res) =>
+  tripController.calculatePreviewRoute(req, res)
+);
+
 // Driver journey management endpoints
 tripRouter.post('/:rideId/start', authenticateToken, requireRole(['DRIVER', 'ADMIN', 'SUPER_ADMIN']), (req, res) =>
   tripController.startJourney(req, res)
 );
 
-tripRouter.post('/:rideId/location', authenticateToken, requireRole(['DRIVER', 'ADMIN', 'SUPER_ADMIN']), (req, res) =>
+tripRouter.post('/:rideId/location', authenticateToken, requireRole(['DRIVER', 'ADMIN', 'SUPER_ADMIN']), gpsRateLimiter, (req, res) =>
   tripController.ingestLocation(req, res)
 );
 
@@ -45,5 +51,7 @@ tripRouter.post(
   (req, res) => tripController.changeDestination(req, res)
 );
 
-// Receipt retrieval
+// Tracking, road routing & receipt retrieval (authenticated participants or admin)
+tripRouter.get('/:rideId/tracking', authenticateToken, (req, res) => tripController.getTracking(req, res));
+tripRouter.post('/:rideId/route', authenticateToken, routeRateLimiter, (req, res) => tripController.calculateRoute(req, res));
 tripRouter.get('/:rideId/receipt', authenticateToken, (req, res) => tripController.getReceipt(req, res));

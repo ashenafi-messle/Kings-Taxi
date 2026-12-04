@@ -25,6 +25,7 @@ import {
 import { PageHeader } from '../../../../components/common/PageHeader';
 import { StatusBadge } from '../../../../components/common/StatusBadge';
 import { ImageUploadGallery, GalleryImageItem } from '../../../../components/common/ImageUploadGallery';
+import { ImageUploadSingle } from '../../../../components/common/ImageUploadSingle';
 import { HotelService } from '../../../../services/hotelService';
 import { Hotel, HotelRoomType } from '../../../../types';
 import { formatETB } from '../../../../utils/formatters';
@@ -35,21 +36,30 @@ export default function HotelDetailPage() {
 
   const [hotel, setHotel] = useState<Hotel | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [inventorySummary, setInventorySummary] = useState<any>(null);
+  const [startDate, setStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [endDate, setEndDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 14);
+    return d.toISOString().split('T')[0];
+  });
+  const [sseConnected, setSseConnected] = useState(false);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+  const [blockModal, setBlockModal] = useState<{
+    roomId: string;
+    roomName: string;
+    action: 'BLOCK' | 'UNBLOCK';
+    startDate: string;
+    endDate: string;
+    quantity: number;
+    note: string;
+  } | null>(null);
   const [isAddingRoom, setIsAddingRoom] = useState(false);
-  const [newRoomImages, setNewRoomImages] = useState<GalleryImageItem[]>([
-    {
-      imageUrl: 'https://images.unsplash.com/photo-1590490360182-c33d57733427?w=800&auto=format&fit=crop&q=80',
-      displayOrder: 0,
-      isPrimary: true,
-      caption: 'Master Bedroom King Bed',
-    },
-    {
-      imageUrl: 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=800&auto=format&fit=crop&q=80',
-      displayOrder: 1,
-      isPrimary: false,
-      caption: 'Private Balcony & Panoramic View',
-    },
-  ]);
+  const [newRoomImages, setNewRoomImages] = useState<GalleryImageItem[]>([]);
+  const [isEditingCover, setIsEditingCover] = useState(false);
+  const [coverImagePayload, setCoverImagePayload] = useState('');
+  const [isSavingCover, setIsSavingCover] = useState(false);
+  const [coverError, setCoverError] = useState<string | null>(null);
   const [roomImageError, setRoomImageError] = useState<string | null>(null);
   const [editingRoomGallery, setEditingRoomGallery] = useState<{
     roomId: string;
@@ -78,18 +88,92 @@ export default function HotelDetailPage() {
     }
   };
 
+  const loadInventorySummary = async (sDate = startDate, eDate = endDate) => {
+    if (!id) return;
+    try {
+      const summary = await HotelService.getHotelInventorySummary(id, sDate, eDate);
+      setInventorySummary(summary);
+      setInventoryError(null);
+    } catch (err: any) {
+      console.warn('Inventory summary unavailable:', err?.message || err);
+    }
+  };
+
   useEffect(() => {
     if (id) loadHotel();
   }, [id]);
 
+  useEffect(() => {
+    if (!id) return;
+    loadInventorySummary(startDate, endDate);
+  }, [id, startDate, endDate]);
+
+  useEffect(() => {
+    if (!id) return;
+    const unsubscribe = HotelService.subscribeInventoryEvents(
+      id,
+      () => {
+        loadHotel();
+        loadInventorySummary(startDate, endDate);
+      },
+      (connected) => setSseConnected(connected)
+    );
+    return unsubscribe;
+  }, [id, startDate, endDate]);
+
+  useEffect(() => {
+    if (!id || sseConnected) return;
+    const fallbackTimer = setInterval(() => {
+      loadInventorySummary(startDate, endDate);
+    }, 30000);
+    return () => clearInterval(fallbackTimer);
+  }, [id, sseConnected, startDate, endDate]);
+
   const handleAdjustInventory = async (roomId: string, currentTotal: number, delta: number) => {
     if (!hotel) return;
     const newTotal = Math.max(1, currentTotal + delta);
+    setInventoryError(null);
     try {
-      await HotelService.updateRoomInventory(hotel.id, roomId, newTotal);
-      loadHotel();
-    } catch (err) {
+      await HotelService.adjustRoomInventory(hotel.id, roomId, newTotal);
+      await Promise.all([loadHotel(), loadInventorySummary(startDate, endDate)]);
+    } catch (err: any) {
       console.error('Failed to update inventory:', err);
+      setInventoryError(err?.message || 'Failed to update room inventory.');
+    }
+  };
+
+  const handleSubmitBlockRooms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hotel || !blockModal) return;
+    setInventoryError(null);
+    try {
+      await HotelService.blockRoomInventory(hotel.id, blockModal.roomId, {
+        startDate: blockModal.startDate,
+        endDate: blockModal.endDate,
+        quantity: blockModal.quantity,
+        action: blockModal.action,
+        note: blockModal.note,
+      });
+      setBlockModal(null);
+      await Promise.all([loadHotel(), loadInventorySummary(startDate, endDate)]);
+    } catch (err: any) {
+      setInventoryError(err?.message || 'Failed to update blocked rooms.');
+    }
+  };
+
+  const handleSaveCoverImage = async () => {
+    if (!hotel || !coverImagePayload) return;
+    setIsSavingCover(true);
+    setCoverError(null);
+    try {
+      await HotelService.uploadHotelCover(hotel.id, coverImagePayload);
+      setIsEditingCover(false);
+      setCoverImagePayload('');
+      loadHotel();
+    } catch (err: any) {
+      setCoverError(err.message || 'Failed to update hotel cover image.');
+    } finally {
+      setIsSavingCover(false);
     }
   };
 
@@ -97,8 +181,8 @@ export default function HotelDetailPage() {
     e.preventDefault();
     if (!hotel || !newRoomForm.name.trim()) return;
 
-    if (newRoomImages.length < 2 || newRoomImages.length > 4) {
-      setRoomImageError('A room type must have between 2 and 4 gallery images.');
+    if (newRoomImages.length < 1 || newRoomImages.length > 8) {
+      setRoomImageError('A room type must have between 1 and 8 gallery images.');
       return;
     }
     setRoomImageError(null);
@@ -110,6 +194,7 @@ export default function HotelDetailPage() {
         galleryImages: newRoomImages,
       } as any);
       setIsAddingRoom(false);
+      setNewRoomImages([]);
       setNewRoomForm({
         name: '',
         pricePerNightETB: 4500,
@@ -120,17 +205,19 @@ export default function HotelDetailPage() {
         description: '',
       });
       loadHotel();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to add room type:', err);
+      setRoomImageError(err.message || 'Failed to add room type to hotel.');
     }
   };
 
   const handleSaveRoomGallery = async () => {
     if (!hotel || !editingRoomGallery) return;
-    if (editingRoomGallery.images.length < 2 || editingRoomGallery.images.length > 4) {
-      setRoomImageError('A room type must have between 2 and 4 images.');
+    if (editingRoomGallery.images.length < 1 || editingRoomGallery.images.length > 8) {
+      setRoomImageError('A room type must have between 1 and 8 images.');
       return;
     }
+    setRoomImageError(null);
 
     try {
       await HotelService.updateRoomImages(
@@ -140,8 +227,9 @@ export default function HotelDetailPage() {
       );
       setEditingRoomGallery(null);
       loadHotel();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to update room gallery:', err);
+      setRoomImageError(err.message || 'Failed to update room gallery.');
     }
   };
 
@@ -181,7 +269,7 @@ export default function HotelDetailPage() {
               <ArrowLeft size={14} className="me-1" />
               <span>Back</span>
             </Link>
-            {hotel.status === 'PUBLISHED' || hotel.status === 'ACTIVE' ? (
+            {hotel.status === 'PUBLISHED' ? (
               <button
                 type="button"
                 className="btn btn-outline-warning btn-sm"
@@ -195,7 +283,7 @@ export default function HotelDetailPage() {
             ) : (
               <button
                 type="button"
-                className="btn btn-outline-success btn-sm"
+                className="btn btn-gold btn-sm fw-semibold"
                 onClick={async () => {
                   await HotelService.publishHotel(hotel.id);
                   loadHotel();
@@ -221,6 +309,27 @@ export default function HotelDetailPage() {
         <div className="col-12 col-lg-4">
           <div className="card shadow-sm border-0 rounded-3 mb-4">
             <div className="card-body p-4">
+              {/* Hotel Cover Image Preview with Change Trigger */}
+              <div className="position-relative rounded-3 overflow-hidden mb-3 border shadow-sm" style={{ height: 180, backgroundColor: '#0F172A' }}>
+                <img
+                  src={hotel.heroImage}
+                  alt={hotel.name}
+                  className="w-100 h-100 object-fit-cover"
+                />
+                <button
+                  type="button"
+                  className="btn btn-dark btn-sm position-absolute bottom-0 end-0 m-2 py-1 px-2.5 text-xs bg-opacity-75 d-flex align-items-center gap-1 shadow-none"
+                  onClick={() => {
+                    setCoverImagePayload('');
+                    setCoverError(null);
+                    setIsEditingCover(true);
+                  }}
+                >
+                  <Camera size={13} />
+                  <span>Change Cover</span>
+                </button>
+              </div>
+
               <div className="d-flex align-items-center justify-content-between mb-3">
                 <StatusBadge status={hotel.status} />
                 <div className="d-flex align-items-center gap-1 text-gold fw-bold small">
@@ -279,21 +388,54 @@ export default function HotelDetailPage() {
         {/* Right Column: Dynamic Room Types & Inventory Management */}
         <div className="col-12 col-lg-8">
           <div className="card shadow-sm border-0 rounded-3 mb-4">
-            <div className="card-header bg-white border-bottom border-light p-3 d-flex align-items-center justify-content-between">
+            <div className="card-header bg-white border-bottom border-light p-3 d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2">
               <div>
                 <h3 className="h6 fw-bold text-obsidian mb-0">Dynamic Room Inventory Management</h3>
                 <p className="text-muted small mb-0">
-                  Update live inventory counts, night tariffs in ETB, and occupancy thresholds
+                  Real-time date-based availability, reserved holds, confirmed bookings, and maintenance blocks
                 </p>
               </div>
-              <span className="badge bg-gold-subtle text-gold">Live Synced</span>
+              <div className="d-flex flex-wrap align-items-center gap-2">
+                <input
+                  type="date"
+                  className="form-control form-control-sm"
+                  style={{ width: 138 }}
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  aria-label="Inventory Start Date"
+                />
+                <span className="text-muted small">to</span>
+                <input
+                  type="date"
+                  className="form-control form-control-sm"
+                  style={{ width: 138 }}
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  aria-label="Inventory End Date"
+                />
+                <span className={`badge ${sseConnected ? 'bg-success-subtle text-success' : 'bg-gold-subtle text-gold'}`}>
+                  {sseConnected ? '● SSE Live Sync' : 'Polling Fallback'}
+                </span>
+              </div>
             </div>
+
+            {inventoryError && (
+              <div className="alert alert-danger m-3 mb-0 py-2 px-3 small" role="alert">
+                {inventoryError}
+              </div>
+            )}
 
             <div className="card-body p-3">
               <div className="d-flex flex-column gap-3">
                 {hotel.roomTypes.map((room) => {
-                  const availableCount = room.availableInventory ?? room.availableRooms ?? 0;
-                  const bookedCount = room.totalInventory - availableCount;
+                  const roomSummary = (inventorySummary?.roomTypes || []).find(
+                    (r: any) => r.roomTypeId === room.id
+                  );
+                  const availableCount = roomSummary?.availableRooms ?? room.availableInventory ?? room.availableRooms ?? 0;
+                  const reservedCount = roomSummary?.reservedRooms ?? 0;
+                  const confirmedCount = roomSummary?.confirmedRooms ?? 0;
+                  const blockedCount = roomSummary?.blockedRooms ?? 0;
+                  const occupancyRate = roomSummary?.occupancyPercent ?? 0;
                   return (
                     <div
                       key={room.id}
@@ -319,6 +461,109 @@ export default function HotelDetailPage() {
                           <span>•</span>
                           <span>Size: {room.roomSizeSqM} m²</span>
                         </div>
+
+                        {/* Date-Based Inventory Breakdown */}
+                        <div className="d-flex flex-wrap align-items-center gap-2 mt-2">
+                          <span className="badge bg-white text-dark border">Total: {room.totalInventory}</span>
+                          <span className="badge bg-success-subtle text-success">Avail: {availableCount}</span>
+                          <span className="badge bg-warning-subtle text-warning-emphasis">Reserved: {reservedCount}</span>
+                          <span className="badge bg-primary-subtle text-primary">Confirmed: {confirmedCount}</span>
+                          <span className="badge bg-secondary-subtle text-secondary">Blocked: {blockedCount}</span>
+                          <span className="badge bg-light text-muted border">Occ: {occupancyRate}%</span>
+                          <button
+                            type="button"
+                            className="btn btn-outline-warning btn-sm py-0 px-2 text-xs"
+                            onClick={() =>
+                              setBlockModal({
+                                roomId: room.id,
+                                roomName: room.name,
+                                action: 'BLOCK',
+                                startDate,
+                                endDate,
+                                quantity: 1,
+                                note: 'Maintenance block',
+                              })
+                            }
+                          >
+                            Block Rooms
+                          </button>
+                          {blockedCount > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-outline-success btn-sm py-0 px-2 text-xs"
+                              onClick={() =>
+                                setBlockModal({
+                                  roomId: room.id,
+                                  roomName: room.name,
+                                  action: 'UNBLOCK',
+                                  startDate,
+                                  endDate,
+                                  quantity: blockedCount,
+                                  note: 'Maintenance complete',
+                                })
+                              }
+                            >
+                              Unblock
+                            </button>
+                          )}
+                        </div>
+
+                        {blockModal && blockModal.roomId === room.id && (
+                          <form onSubmit={handleSubmitBlockRooms} className="mt-2 p-2.5 bg-white rounded border">
+                            <div className="d-flex flex-wrap align-items-end gap-2">
+                              <div>
+                                <label className="form-label text-xs mb-1">Start Date</label>
+                                <input
+                                  type="date"
+                                  className="form-control form-control-sm"
+                                  value={blockModal.startDate}
+                                  onChange={(e) => setBlockModal({ ...blockModal, startDate: e.target.value })}
+                                  required
+                                />
+                              </div>
+                              <div>
+                                <label className="form-label text-xs mb-1">End Date</label>
+                                <input
+                                  type="date"
+                                  className="form-control form-control-sm"
+                                  value={blockModal.endDate}
+                                  onChange={(e) => setBlockModal({ ...blockModal, endDate: e.target.value })}
+                                  required
+                                />
+                              </div>
+                              <div style={{ width: 90 }}>
+                                <label className="form-label text-xs mb-1">Rooms</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  className="form-control form-control-sm"
+                                  value={blockModal.quantity}
+                                  onChange={(e) => setBlockModal({ ...blockModal, quantity: Math.max(1, Number(e.target.value) || 1) })}
+                                  required
+                                />
+                              </div>
+                              <div className="flex-grow-1">
+                                <label className="form-label text-xs mb-1">Note</label>
+                                <input
+                                  type="text"
+                                  className="form-control form-control-sm"
+                                  value={blockModal.note}
+                                  onChange={(e) => setBlockModal({ ...blockModal, note: e.target.value })}
+                                />
+                              </div>
+                              <button type="submit" className="btn btn-sm btn-primary">
+                                {blockModal.action === 'BLOCK' ? 'Confirm Block' : 'Confirm Unblock'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-secondary"
+                                onClick={() => setBlockModal(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </form>
+                        )}
 
                         {/* Room Photos Preview & Manage Button */}
                         <div className="d-flex align-items-center gap-2 mt-2 pt-2 border-top border-light">
@@ -569,13 +814,13 @@ export default function HotelDetailPage() {
                     />
                   </div>
 
-                  {/* Multiple Room Image Upload to Cloudinary (2–4 images) */}
+                  {/* Multiple Room Image Upload to Cloudinary (1–6 images) */}
                   <ImageUploadGallery
-                    label="Room Gallery Images (2 to 4 Images Required)"
-                    helperText="Upload between 2 and 4 photos showcasing bedroom, bath, balcony, or panoramic views. Set one image as the primary cover."
+                    label="Room Gallery Images (1 to 6 Images)"
+                    helperText="Upload photos showcasing bedroom, bath, balcony, or panoramic views from your device. Set one image as the primary cover."
                     entityLabel="Room Type"
-                    minImages={2}
-                    maxImages={4}
+                    minImages={1}
+                    maxImages={6}
                     images={newRoomImages}
                     onChange={setNewRoomImages}
                   />
@@ -592,7 +837,7 @@ export default function HotelDetailPage() {
                   <button
                     type="submit"
                     className="btn btn-gold btn-sm px-4 fw-semibold"
-                    disabled={newRoomImages.length < 2 || newRoomImages.length > 4}
+                    disabled={newRoomImages.length < 1 || newRoomImages.length > 6}
                   >
                     Add Room Type
                   </button>
@@ -624,12 +869,17 @@ export default function HotelDetailPage() {
               </div>
 
               <div className="modal-body py-3">
+                {roomImageError && (
+                  <div className="alert alert-danger py-2 px-3 small mb-3">
+                    {roomImageError}
+                  </div>
+                )}
                 <ImageUploadGallery
-                  label="Room Gallery Images (2 to 4 Images Required)"
+                  label="Room Gallery Images (1 to 6 Images)"
                   helperText="Upload, reorder, replace, or set the primary cover photo for this room type."
                   entityLabel="Room Type"
-                  minImages={2}
-                  maxImages={4}
+                  minImages={1}
+                  maxImages={6}
                   images={editingRoomGallery.images}
                   onChange={(imgs) =>
                     setEditingRoomGallery({
@@ -652,12 +902,70 @@ export default function HotelDetailPage() {
                   type="button"
                   className="btn btn-gold btn-sm px-4 fw-semibold"
                   disabled={
-                    editingRoomGallery.images.length < 2 ||
-                    editingRoomGallery.images.length > 4
+                    editingRoomGallery.images.length < 1 ||
+                    editingRoomGallery.images.length > 6
                   }
                   onClick={handleSaveRoomGallery}
                 >
                   Save Gallery Photos
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Change Hotel Cover Image */}
+      {isEditingCover && (
+        <div
+          className="modal fade show d-block"
+          tabIndex={-1}
+          style={{ backgroundColor: 'rgba(0, 0, 0, 0.65)', zIndex: 1060 }}
+        >
+          <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: 540 }}>
+            <div className="modal-content shadow-lg border-0 rounded-3">
+              <div className="modal-header border-bottom border-light">
+                <h5 className="modal-title fw-bold text-obsidian">Change Hotel Cover Image</h5>
+                <button
+                  type="button"
+                  className="btn-close shadow-none"
+                  onClick={() => setIsEditingCover(false)}
+                />
+              </div>
+              <div className="modal-body py-3">
+                {coverError && (
+                  <div className="alert alert-danger py-2 px-3 small mb-3">
+                    {coverError}
+                  </div>
+                )}
+                <ImageUploadSingle
+                  label="Select New Cover Image"
+                  helperText="Choose a high-resolution photo from your device. This will upload to Cloudinary and update on passenger mobile hotel cards."
+                  value={coverImagePayload}
+                  onChange={(uri) => setCoverImagePayload(uri)}
+                  onRemove={() => setCoverImagePayload('')}
+                />
+              </div>
+              <div className="modal-footer border-top border-light">
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary btn-sm"
+                  onClick={() => setIsEditingCover(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-gold btn-sm px-4 fw-semibold d-flex align-items-center gap-1.5"
+                  disabled={!coverImagePayload || isSavingCover}
+                  onClick={handleSaveCoverImage}
+                >
+                  {isSavingCover ? (
+                    <span className="spinner-border spinner-border-sm" role="status" />
+                  ) : (
+                    <Save size={14} />
+                  )}
+                  <span>Save Cover Image</span>
                 </button>
               </div>
             </div>

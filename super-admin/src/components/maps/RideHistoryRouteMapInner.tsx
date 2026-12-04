@@ -4,6 +4,7 @@ import React from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet';
 import L from 'leaflet';
 import { Ride } from '../../types';
+import { isValidCoordinate } from '../../utils/coordinates';
 
 const createPin = (color: string, label: string) => {
   return L.divIcon({
@@ -38,24 +39,42 @@ export default function RideHistoryRouteMapInner({
   ride,
   height = '420px',
 }: RideHistoryRouteMapProps) {
-  const pickupCoords: [number, number] = [
+  const pickupValid = isValidCoordinate(
     ride.pickupLocation.latitude,
-    ride.pickupLocation.longitude,
-  ];
-  const dropoffCoords: [number, number] = [
+    ride.pickupLocation.longitude
+  );
+  const dropoffValid = isValidCoordinate(
     ride.destinationLocation.latitude,
-    ride.destinationLocation.longitude,
-  ];
+    ride.destinationLocation.longitude
+  );
+  const pickupCoords: [number, number] | null = pickupValid
+    ? [Number(ride.pickupLocation.latitude), Number(ride.pickupLocation.longitude)]
+    : null;
+  const dropoffCoords: [number, number] | null = dropoffValid
+    ? [Number(ride.destinationLocation.latitude), Number(ride.destinationLocation.longitude)]
+    : null;
 
-  const routePoints: [number, number][] =
-    ride.recordedRoute && ride.recordedRoute.length > 0
-      ? ride.recordedRoute.map((c) => [c.latitude, c.longitude])
-      : [pickupCoords, dropoffCoords];
+  const routePoints: [number, number][] = (ride.recordedRoute || [])
+    .filter((point) => isValidCoordinate(point.latitude, point.longitude))
+    .map((point) => [Number(point.latitude), Number(point.longitude)] as [number, number])
+    .filter((point, index, points) =>
+      index === 0 ||
+      point[0] !== points[index - 1][0] ||
+      point[1] !== points[index - 1][1]
+    );
 
-  const center: [number, number] = [
-    (pickupCoords[0] + dropoffCoords[0]) / 2,
-    (pickupCoords[1] + dropoffCoords[1]) / 2,
+  const boundedPoints = [
+    ...(pickupCoords ? [pickupCoords] : []),
+    ...(dropoffCoords ? [dropoffCoords] : []),
+    ...routePoints,
   ];
+  const center: [number, number] =
+    boundedPoints.length > 0
+      ? [
+          boundedPoints.reduce((sum, point) => sum + point[0], 0) / boundedPoints.length,
+          boundedPoints.reduce((sum, point) => sum + point[1], 0) / boundedPoints.length,
+        ]
+      : [12.6075, 37.467];
 
   return (
     <div
@@ -74,7 +93,7 @@ export default function RideHistoryRouteMapInner({
         />
 
         {/* Pickup Pin */}
-        <Marker position={pickupCoords} icon={createPin('#15803D', 'Pickup')}>
+        {pickupCoords && <Marker position={pickupCoords} icon={createPin('#15803D', 'Pickup')}>
           <Popup>
             <div className="p-1">
               <span className="badge mb-1" style={{ backgroundColor: '#EAF7EE', color: '#15803D' }}>
@@ -83,10 +102,10 @@ export default function RideHistoryRouteMapInner({
               <p className="fw-bold mb-0 text-sm">{ride.pickupLocation.title || ride.pickupLocation.address}</p>
             </div>
           </Popup>
-        </Marker>
+        </Marker>}
 
         {/* Dropoff Pin */}
-        <Marker position={dropoffCoords} icon={createPin('#B91C1C', 'Dropoff')}>
+        {dropoffCoords && <Marker position={dropoffCoords} icon={createPin('#B91C1C', 'Dropoff')}>
           <Popup>
             <div className="p-1">
               <span className="badge mb-1" style={{ backgroundColor: '#FEE8E8', color: '#B91C1C' }}>
@@ -97,10 +116,12 @@ export default function RideHistoryRouteMapInner({
               </p>
             </div>
           </Popup>
-        </Marker>
+        </Marker>}
 
         {/* Replayed GPS Route */}
-        <Polyline positions={routePoints} color="#E9B83F" weight={4} opacity={0.9} />
+        {routePoints.length >= 2 && (
+          <Polyline positions={routePoints} color="#E9B83F" weight={4} opacity={0.9} />
+        )}
       </MapContainer>
     </div>
   );

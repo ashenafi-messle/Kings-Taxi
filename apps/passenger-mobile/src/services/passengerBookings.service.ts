@@ -1,4 +1,4 @@
-import { API_CONFIG, buildApiUrl } from '../config/api';
+import { API_CONFIG, apiFetch, buildApiUrl } from '../config/api';
 import { useAuthStore } from '../stores/auth.store';
 import {
   ApiResponse,
@@ -12,6 +12,29 @@ import {
 import { RideService } from './ride.service';
 import { HotelService } from './hotel.service';
 import { HeritageService } from './heritage.service';
+
+export function isBookingCancellable(item: UnifiedBookingItem): boolean {
+  if (!item) return false;
+  if (
+    item.normalizedStatus === 'COMPLETED' ||
+    item.normalizedStatus === 'CANCELLED' ||
+    item.normalizedStatus === 'DECLINED'
+  ) {
+    return false;
+  }
+
+  const raw = (item.status || '').toUpperCase();
+  if (item.type === 'RIDE') {
+    return ['REQUESTED', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVING', 'DRIVER_ARRIVED', 'PENDING'].includes(raw);
+  }
+  if (item.type === 'HOTEL') {
+    return ['PENDING', 'CONFIRMED', 'PENDING_PAYMENT'].includes(raw);
+  }
+  if (item.type === 'HERITAGE') {
+    return ['PENDING', 'CONFIRMED', 'GUIDE_ASSIGNED', 'VEHICLE_ASSIGNED', 'PENDING_PAYMENT'].includes(raw);
+  }
+  return false;
+}
 
 export class PassengerBookingsService {
   /**
@@ -245,9 +268,11 @@ export class PassengerBookingsService {
     if (hotelsSettled.status === 'fulfilled' && hotelsSettled.value.success && Array.isArray(hotelsSettled.value.data)) {
       for (const h of hotelsSettled.value.data) {
         let normStatus: NormalizedBookingStatus = 'PENDING';
-        const rawStatus = (h.status || 'CONFIRMED').toUpperCase();
+        const rawStatus = (h.status || 'PENDING').toUpperCase();
         if (rawStatus === 'COMPLETED') normStatus = 'COMPLETED';
         else if (rawStatus === 'CONFIRMED') normStatus = 'CONFIRMED';
+        else if (rawStatus === 'CHECKED_IN') normStatus = 'IN_PROGRESS';
+        else if (rawStatus === 'DECLINED') normStatus = 'DECLINED';
         else if (['CANCELLED', 'REJECTED', 'EXPIRED'].includes(rawStatus)) normStatus = 'CANCELLED';
 
         const hotelId = h.id ? String(h.id) : `htl_${Math.random().toString(36).substring(2, 9)}`;
@@ -260,7 +285,7 @@ export class PassengerBookingsService {
           imageUrl: h.hotelImage || null,
           createdAt: h.createdAt || new Date().toISOString(),
           scheduledAt: h.checkInDate || new Date().toISOString(),
-          status: h.status || 'CONFIRMED',
+          status: rawStatus,
           normalizedStatus: normStatus,
           paymentStatus: 'SUCCESS',
           currency: 'ETB',
@@ -317,10 +342,11 @@ export class PassengerBookingsService {
     if (toursSettled.status === 'fulfilled' && toursSettled.value.success && Array.isArray(toursSettled.value.data)) {
       for (const t of toursSettled.value.data) {
         let normStatus: NormalizedBookingStatus = 'PENDING';
-        const rawStatus = (t.bookingStatus || 'CONFIRMED').toUpperCase();
+        const rawStatus = (t.bookingStatus || 'PENDING').toUpperCase();
         if (rawStatus === 'COMPLETED') normStatus = 'COMPLETED';
         else if (['CONFIRMED', 'GUIDE_ASSIGNED', 'VEHICLE_ASSIGNED'].includes(rawStatus)) normStatus = 'CONFIRMED';
         else if (rawStatus === 'IN_PROGRESS') normStatus = 'IN_PROGRESS';
+        else if (rawStatus === 'DECLINED') normStatus = 'DECLINED';
         else if (['CANCELLED', 'REJECTED'].includes(rawStatus)) normStatus = 'CANCELLED';
 
         const title = t.packageName || 'Gondar Heritage Tour';
@@ -537,6 +563,53 @@ export class PassengerBookingsService {
     return {
       success: true,
       data: [],
+    };
+  }
+
+  /**
+   * Cancels an eligible Ride, Hotel, or Heritage Tour booking via the authoritative backend API.
+   */
+  static async cancelBooking(
+    item: UnifiedBookingItem,
+    reason?: string
+  ): Promise<ApiResponse<any>> {
+    if (!isBookingCancellable(item)) {
+      return {
+        success: false,
+        data: null,
+        error: 'This booking is no longer eligible for cancellation.',
+      };
+    }
+
+    const cleanReason = (reason || 'Cancelled by passenger').trim();
+
+    if (item.type === 'RIDE') {
+      return apiFetch<any>(`/rides/requests/${encodeURIComponent(item.id)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cleanReason }),
+      });
+    }
+
+    if (item.type === 'HOTEL') {
+      const refOrId = item.reference || item.id;
+      return apiFetch<any>(`/hotel-bookings/${encodeURIComponent(refOrId)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cleanReason }),
+      });
+    }
+
+    if (item.type === 'HERITAGE') {
+      const refOrId = item.reference || item.id;
+      return apiFetch<any>(`/heritage/bookings/${encodeURIComponent(refOrId)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ cancellationReason: cleanReason }),
+      });
+    }
+
+    return {
+      success: false,
+      data: null,
+      error: 'Cancellation is not supported for this booking type.',
     };
   }
 }

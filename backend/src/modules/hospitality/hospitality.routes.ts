@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { hospitalityController } from './hospitality.controller';
 import { authenticateToken, requireRole } from '../../core/middleware/auth.middleware';
 
@@ -10,6 +10,7 @@ export const hospitalityRouter = Router();
 
 hospitalityRouter.get('/hotels', (req: Request, res: Response) => hospitalityController.listHotels(req, res));
 hospitalityRouter.get('/hotels/featured', (req: Request, res: Response) => hospitalityController.getFeaturedHotels(req, res));
+hospitalityRouter.get('/hotels/:id/rooms', (req: Request, res: Response) => hospitalityController.getHotelRooms(req, res));
 hospitalityRouter.get('/hotels/:slugOrId', (req: Request, res: Response) => hospitalityController.getHotelDetails(req, res));
 hospitalityRouter.get('/hotels/:hotelId/availability', (req: Request, res: Response) => hospitalityController.checkAvailability(req, res));
 hospitalityRouter.get('/hotels/:hotelId/transfer-rates', (req: Request, res: Response) => hospitalityController.getTransferRates(req, res));
@@ -61,6 +62,9 @@ hospitalityRouter.post('/admin/hotels/:id/publish', adminAuth, (req: Request, re
 hospitalityRouter.post('/admin/hotels/:id/unpublish', adminAuth, (req: Request, res: Response) =>
   hospitalityController.adminUnpublishHotel(req, res)
 );
+hospitalityRouter.post('/admin/hotels/:id/cover-image', adminAuth, (req: Request, res: Response) =>
+  hospitalityController.adminUploadCoverImage(req, res)
+);
 hospitalityRouter.post('/admin/hotels/:id/images', adminAuth, (req: Request, res: Response) => hospitalityController.adminAddHotelImage(req, res));
 hospitalityRouter.delete('/admin/hotels/:id/images/:imageId', adminAuth, (req: Request, res: Response) =>
   hospitalityController.adminDeleteHotelImage(req, res)
@@ -81,6 +85,15 @@ hospitalityRouter.get('/admin/hotels/:id/room-types/:roomTypeId/images', adminAu
 );
 hospitalityRouter.put('/admin/hotels/:id/room-types/:roomTypeId/images', adminAuth, (req: Request, res: Response) =>
   hospitalityController.adminSetRoomImages(req, res)
+);
+hospitalityRouter.post('/admin/hotels/:id/room-types/:roomTypeId/images', adminAuth, (req: Request, res: Response) =>
+  hospitalityController.adminAddRoomImage(req, res)
+);
+hospitalityRouter.delete('/admin/hotels/:id/room-types/:roomTypeId/images/:imageId', adminAuth, (req: Request, res: Response) =>
+  hospitalityController.adminDeleteRoomImage(req, res)
+);
+hospitalityRouter.delete('/admin/hotels/:id/room-types/:roomTypeId', adminAuth, (req: Request, res: Response) =>
+  hospitalityController.adminDeleteRoomType(req, res)
 );
 hospitalityRouter.get('/admin/hotels/:id/room-types/:roomTypeId/images/upload-signature', adminAuth, (req: Request, res: Response) =>
   hospitalityController.adminGetRoomImageUploadSignature(req, res)
@@ -115,6 +128,31 @@ hospitalityRouter.post('/admin/hotel-bookings/:id/decline', adminAuth, (req: Req
 );
 hospitalityRouter.patch('/admin/hotel-bookings/:id/status', adminAuth, (req: Request, res: Response) =>
   hospitalityController.adminUpdateBookingStatus(req, res)
+);
+
+// Inventory Synchronization & Real-Time SSE Admin
+hospitalityRouter.get(
+  '/admin/hotels/inventory/events',
+  (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.headers.authorization && typeof req.query.token === 'string' && req.query.token.trim()) {
+      req.headers.authorization = `Bearer ${req.query.token.trim()}`;
+    }
+    next();
+  },
+  adminAuth,
+  (req: Request, res: Response) => hospitalityController.adminGetInventoryEvents(req, res)
+);
+hospitalityRouter.post('/admin/hotels/inventory/expire-holds', adminAuth, (req: Request, res: Response) =>
+  hospitalityController.adminExpireInventoryHolds(req, res)
+);
+hospitalityRouter.get('/admin/hotels/:id/inventory', adminAuth, (req: Request, res: Response) =>
+  hospitalityController.adminGetHotelInventory(req, res)
+);
+hospitalityRouter.patch('/admin/hotels/:id/room-types/:roomTypeId/inventory', adminAuth, (req: Request, res: Response) =>
+  hospitalityController.adminAdjustRoomInventory(req, res)
+);
+hospitalityRouter.post('/admin/hotels/:id/room-types/:roomTypeId/block', adminAuth, (req: Request, res: Response) =>
+  hospitalityController.adminBlockRoomInventory(req, res)
 );
 
 // Lounges Admin

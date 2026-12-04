@@ -46,6 +46,11 @@ export function getApiBaseUrl(): string {
 export const API_BASE_URL = getApiBaseUrl();
 export const API_PREFIX = '/api/v1';
 
+export function getAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('kt_admin_token');
+}
+
 /**
  * Constructs a fully qualified API URL ensuring the /api/v1 prefix is added exactly once.
  * Even if callers pass '/auth/admin/...', '/api/v1/auth/admin/...', or 'auth/admin/...',
