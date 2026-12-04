@@ -49,21 +49,13 @@ export default function DashboardPage() {
   const fetchDashboardData = async () => {
     setIsLoading(true);
     try {
-      const [kpiRes, revRes, hourRes, driverDistRes, actRes, healthRes] = await Promise.all([
-        dashboardService.getKPISummary(),
-        dashboardService.getRevenueTrends(),
-        dashboardService.getHourlyVolume(),
-        dashboardService.getDriverStatusDistribution(),
-        dashboardService.getRecentActivity(),
-        dashboardService.getSystemHealth(),
-      ]);
-
-      setKpis(kpiRes);
-      setRevenueTrends(revRes);
-      setHourlyVolume(hourRes);
-      setDriverDistribution(driverDistRes);
-      setRecentActivity(actRes);
-      setSystemHealth(healthRes);
+      const overview = await dashboardService.getOverview('30d');
+      setKpis(overview.kpis);
+      setRevenueTrends(overview.trends.revenue);
+      setHourlyVolume(overview.trends.hourlyVolume);
+      setDriverDistribution(overview.driverDistribution);
+      setRecentActivity(overview.recentActivity);
+      setSystemHealth(overview.systemHealth);
     } catch (err) {
       console.error('Failed to load dashboard metrics:', err);
     } finally {
@@ -112,7 +104,6 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.activeDrivers) : '...'}
             icon={Users}
             accentColor="emerald"
-            trend={{ value: '+14%', isPositive: true, label: 'vs last week' }}
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -129,7 +120,6 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.registeredPassengers) : '...'}
             icon={Users}
             accentColor="gold"
-            trend={{ value: '+22%', isPositive: true, label: 'new this month' }}
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -138,7 +128,7 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.activeLiveRides) : '...'}
             icon={Navigation}
             accentColor="amber"
-            subtext="Simulated GPS Active"
+            subtext="Current TRIP_STARTED rides"
           />
         </div>
 
@@ -149,7 +139,6 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.todayCompletedRides) : '...'}
             icon={CheckCircle2}
             accentColor="emerald"
-            trend={{ value: '+8%', isPositive: true }}
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -158,7 +147,7 @@ export default function DashboardPage() {
             value={kpis ? formatETB(kpis.todayGrossRevenueETB) : '...'}
             icon={DollarSign}
             accentColor="gold"
-            subtext="All channels combined"
+            subtext="Successful payments in period"
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -167,7 +156,7 @@ export default function DashboardPage() {
             value={kpis ? formatETB(kpis.platformCommissionRevenueETB) : '...'}
             icon={TrendingUp}
             accentColor="gold"
-            trend={{ value: '+18.5%', isPositive: true }}
+            subtext="Commission unavailable"
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -198,7 +187,9 @@ export default function DashboardPage() {
             accentColor="amber"
             subtext={
               kpis
-                ? `${Math.round((kpis.bookedHotelRooms / kpis.totalHotelRooms) * 100)}% Booked`
+                ? kpis.totalHotelRooms > 0
+                  ? `${Math.round((kpis.bookedHotelRooms / kpis.totalHotelRooms) * 100)}% Booked`
+                  : 'No room inventory'
                 : ''
             }
           />
@@ -218,7 +209,6 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.heritageTourBookings) : '...'}
             icon={Compass}
             accentColor="emerald"
-            trend={{ value: '+35%', isPositive: true, label: 'tourism season' }}
           />
         </div>
       </div>
