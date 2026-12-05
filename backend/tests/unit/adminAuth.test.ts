@@ -11,6 +11,7 @@ import {
 import { hospitalityBookingService, fallbackHotelBookingsCache } from '../../src/modules/hospitality/booking.service';
 import { heritageTourBookingService } from '../../src/modules/heritage/booking.service';
 import { notificationService } from '../../src/modules/notifications/notification.service';
+import { EmailService } from '../../src/integrations/email/email.service';
 
 seedAdminForTesting({
   id: '00000000-0000-4000-8000-000000000001',
@@ -242,6 +243,54 @@ describe('Admin Authentication & Account Provisioning', () => {
       })
     ).rejects.toThrow('Invalid or unverified password reset session');
   }, 15000);
+
+  it('does not report unconfirmed OTP delivery as success and retains the pending code', async () => {
+    const emailService = EmailService.getInstance();
+    const adminEmail = 'admin@kingstaxi.et';
+    let issuedOtp = '';
+    adminAuthService.clearResetCooldownForTesting(adminEmail);
+    const delivery = vi
+      .spyOn(emailService, 'sendAdminPasswordResetOtpEmail')
+      .mockImplementation(async (_to, otp) => {
+        issuedOtp = otp;
+        return { accepted: false, uncertain: true, provider: 'SMTP' };
+      });
+
+    try {
+      await expect(
+        adminAuthService.initiatePasswordReset({ email: adminEmail })
+      ).rejects.toMatchObject({ statusCode: 503 });
+      expect(issuedOtp).toMatch(/^\d{6}$/);
+
+      const verified = await adminAuthService.verifyPasswordResetOtp({
+        email: adminEmail,
+        otp: issuedOtp,
+      });
+      expect(verified.success).toBe(true);
+    } finally {
+      delivery.mockRestore();
+    }
+  });
+
+  it('does not leave an OTP active after a definitive email-provider rejection', async () => {
+    const emailService = EmailService.getInstance();
+    const adminEmail = 'ambelugesese@gmail.com';
+    adminAuthService.clearResetCooldownForTesting(adminEmail);
+    const delivery = vi
+      .spyOn(emailService, 'sendAdminPasswordResetOtpEmail')
+      .mockResolvedValue({ accepted: false, uncertain: false });
+
+    try {
+      await expect(
+        adminAuthService.initiatePasswordReset({ email: adminEmail })
+      ).rejects.toMatchObject({ statusCode: 503 });
+      await expect(
+        adminAuthService.verifyPasswordResetOtp({ email: adminEmail, otp: '123456' })
+      ).rejects.toMatchObject({ statusCode: 404 });
+    } finally {
+      delivery.mockRestore();
+    }
+  });
 
   it('validates comprehensive OTP verification scenarios (Task 9 requirements)', async () => {
     // 1. A newly requested OTP invalidates the old OTP

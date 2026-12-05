@@ -883,19 +883,23 @@ export class AdminAuthService {
       resendCooldownSeconds: 60,
     };
 
-    // Locate administrator
+    // Test fixtures stay isolated from the database; production reset flows require persistence.
     let admin: AdminUserRecord | null = null;
-    try {
-      const dbAdmin = await prisma.adminUser.findUnique({
-        where: { email: cleanEmail },
-      });
-      if (dbAdmin) admin = dbAdmin as AdminUserRecord;
-    } catch {
-      // Fallback
-    }
-
-    if (!admin && inMemoryAdmins.has(cleanEmail)) {
-      admin = inMemoryAdmins.get(cleanEmail)!;
+    if (env.NODE_ENV === 'test') {
+      admin = inMemoryAdmins.get(cleanEmail) || null;
+    } else {
+      try {
+        const dbAdmin = await prisma.adminUser.findUnique({
+          where: { email: cleanEmail },
+        });
+        if (dbAdmin) admin = dbAdmin as AdminUserRecord;
+      } catch (err) {
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not look up administrator for password reset'
+        );
+        throw new AppError('Unable to process the password reset request right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
+      }
     }
 
     // If administrator not found or inactive, return generic success without revealing absence
@@ -906,48 +910,38 @@ export class AdminAuthService {
 
     const now = new Date();
 
-    // Check resend cooldown on existing active reset in DB
-    try {
-      const activeDbReset = await (prisma as any).adminPasswordReset.findFirst({
-        where: {
-          email: cleanEmail,
-          isConsumed: false,
-          resendCooldownUntil: { gt: now },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-      if (activeDbReset) {
-        const remainingSeconds = Math.ceil((new Date(activeDbReset.resendCooldownUntil).getTime() - now.getTime()) / 1000);
-        if (remainingSeconds > 0) {
-          throw new AppError(`Please wait ${remainingSeconds}s before requesting a new verification code.`, 429, 'COOLDOWN_ACTIVE');
+    if (env.NODE_ENV !== 'test') {
+      try {
+        const activeDbReset = await prisma.adminPasswordReset.findFirst({
+          where: {
+            adminUserId: admin.id,
+            isConsumed: false,
+            resendCooldownUntil: { gt: now },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (activeDbReset) {
+          const remainingSeconds = Math.ceil((activeDbReset.resendCooldownUntil.getTime() - now.getTime()) / 1000);
+          if (remainingSeconds > 0) {
+            throw new AppError(`Please wait ${remainingSeconds}s before requesting a new verification code.`, 429, 'COOLDOWN_ACTIVE');
+          }
         }
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not check password reset cooldown'
+        );
+        throw new AppError('Unable to process the password reset request right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
       }
-    } catch (err: any) {
-      if (err instanceof AppError) throw err;
-      // DB error or offline fallback
     }
 
-    // Check resend cooldown in in-memory store
-    const existingReset = inMemoryResets.get(cleanEmail);
-    if (existingReset && !existingReset.isConsumed && now.getTime() < existingReset.resendCooldownUntil.getTime()) {
-      const remainingSeconds = Math.ceil((existingReset.resendCooldownUntil.getTime() - now.getTime()) / 1000);
-      throw new AppError(`Please wait ${remainingSeconds}s before requesting a new verification code.`, 429, 'COOLDOWN_ACTIVE');
-    }
-
-    // Invalidate any previous unconsumed reset sessions in database for this admin
-    try {
-      await (prisma as any).adminPasswordReset.updateMany({
-        where: {
-          email: cleanEmail,
-          isConsumed: false,
-        },
-        data: {
-          isConsumed: true,
-          consumedAt: now,
-        },
-      });
-    } catch (err: any) {
-      logger.warn({ err: err.message }, '[AdminAuthService] Non-critical warning: error marking prior reset sessions consumed in DB');
+    if (env.NODE_ENV === 'test') {
+      const existingReset = inMemoryResets.get(cleanEmail);
+      if (existingReset && !existingReset.isConsumed && now.getTime() < existingReset.resendCooldownUntil.getTime()) {
+        const remainingSeconds = Math.ceil((existingReset.resendCooldownUntil.getTime() - now.getTime()) / 1000);
+        throw new AppError(`Please wait ${remainingSeconds}s before requesting a new verification code.`, 429, 'COOLDOWN_ACTIVE');
+      }
     }
 
     // Generate cryptographically secure 6-digit OTP preserving leading zero string representation
@@ -961,32 +955,38 @@ export class AdminAuthService {
     const resendCooldownUntil = new Date(now.getTime() + cooldownSeconds * 1000);
     const resetId = crypto.randomUUID();
 
-    // Ensure adminUserId is a valid UUID for PostgreSQL
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const adminUserIdToStore = uuidRegex.test(admin.id) ? admin.id : '00000000-0000-4000-8000-000000000001';
-
-    let dbRecordCreated: any = null;
-    try {
-      dbRecordCreated = await (prisma as any).adminPasswordReset.create({
-        data: {
-          id: resetId,
-          adminUserId: adminUserIdToStore,
-          email: cleanEmail,
-          otpHash,
-          salt,
-          expiresAt,
-          maxAttempts: 5,
-          resendCooldownUntil,
-          ipAddress: params.ipAddress,
-          userAgent: params.userAgent,
-        },
-      });
-    } catch (err: any) {
-      logger.warn({ err: err.message }, '[AdminAuthService] Could not persist AdminPasswordReset to DB, using resilient in-memory session');
+    let dbRecordCreated: { id: string } | null = null;
+    if (env.NODE_ENV !== 'test') {
+      try {
+        await prisma.adminPasswordReset.updateMany({
+          where: { adminUserId: admin.id, isConsumed: false },
+          data: { isConsumed: true, consumedAt: now },
+        });
+        dbRecordCreated = await prisma.adminPasswordReset.create({
+          data: {
+            id: resetId,
+            adminUserId: admin.id,
+            email: cleanEmail,
+            otpHash,
+            salt,
+            expiresAt,
+            maxAttempts: 5,
+            resendCooldownUntil,
+            ipAddress: params.ipAddress,
+            userAgent: params.userAgent,
+          },
+        });
+      } catch (err) {
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not persist administrator password reset'
+        );
+        throw new AppError('Unable to process the password reset request right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
+      }
     }
 
     const resetData: AdminResetSessionData = {
-      id: dbRecordCreated ? dbRecordCreated.id : resetId,
+      id: dbRecordCreated?.id || resetId,
       adminUserId: admin.id,
       email: cleanEmail,
       otpHash,
@@ -1003,17 +1003,38 @@ export class AdminAuthService {
       updatedAt: now,
     };
 
-    inMemoryResets.set(cleanEmail, resetData);
+    if (env.NODE_ENV === 'test') {
+      inMemoryResets.set(cleanEmail, resetData);
+    }
 
     // Send email using existing email infrastructure
-    const emailSent = await EmailService.getInstance().sendAdminPasswordResetOtpEmail(
+    const delivery = await EmailService.getInstance().sendAdminPasswordResetOtpEmail(
       admin.email,
       rawOtp,
       admin.fullName
     );
 
-    if (!emailSent && env.NODE_ENV === 'production') {
-      logger.error({ email: maskEmail(cleanEmail) }, '[AdminAuthService] Failed to dispatch admin password reset email');
+    if (!delivery.accepted) {
+      if (!delivery.uncertain) {
+        if (env.NODE_ENV === 'test') {
+          inMemoryResets.delete(cleanEmail);
+        } else {
+          await prisma.adminPasswordReset.update({
+            where: { id: resetData.id },
+            data: { isConsumed: true, consumedAt: new Date() },
+          }).catch((err) => {
+            logger.error(
+              { errorCode: (err as { code?: string })?.code },
+              '[AdminAuthService] Could not invalidate reset after definitive email rejection'
+            );
+          });
+        }
+      }
+      logger.error(
+        { email: maskEmail(cleanEmail), uncertain: delivery.uncertain, provider: delivery.provider },
+        '[AdminAuthService] Password reset email was not accepted'
+      );
+      throw new AppError('Unable to deliver the verification email right now. Please try again later.', 503, 'PASSWORD_RESET_DELIVERY_FAILED');
     }
 
     // Record audit log
@@ -1025,7 +1046,7 @@ export class AdminAuthService {
       entityId: admin.id,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
-      metadata: { email: cleanEmail },
+      metadata: { email: maskEmail(cleanEmail) },
     });
 
     return {
@@ -1076,46 +1097,26 @@ export class AdminAuthService {
     const now = new Date();
     let resetSession: AdminResetSessionData | null = null;
 
-    // Invalidate any expired sessions in DB for hygiene
-    try {
-      await (prisma as any).adminPasswordReset.updateMany({
-        where: {
-          email: cleanEmail,
-          isConsumed: false,
-          expiresAt: { lt: now },
-        },
-        data: {
-          isConsumed: true,
-          consumedAt: now,
-        },
-      });
-    } catch {
-      // Non-blocking
-    }
-
-    // 1. Try DB lookup for the latest active, unconsumed, unverified session
-    try {
-      const dbReset = await (prisma as any).adminPasswordReset.findFirst({
-        where: {
-          email: cleanEmail,
-          isConsumed: false,
-          isVerified: false,
-          expiresAt: { gte: now },
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      });
-      if (dbReset) {
-        resetSession = dbReset as unknown as AdminResetSessionData;
-      }
-    } catch (err: any) {
-      logger.warn({ err: err.message }, '[AdminAuthService] DB lookup failed in verifyPasswordResetOtp');
-    }
-
-    // Check in-memory store and reconcile with database (use newest session)
-    const memReset = inMemoryResets.get(cleanEmail);
-    if (memReset && !memReset.isConsumed && !memReset.isVerified && now <= new Date(memReset.expiresAt)) {
-      if (!resetSession || new Date(memReset.createdAt) > new Date(resetSession.createdAt)) {
-        resetSession = memReset;
+    if (env.NODE_ENV === 'test') {
+      resetSession = inMemoryResets.get(cleanEmail) || null;
+    } else {
+      try {
+        const dbReset = await prisma.adminPasswordReset.findFirst({
+          where: {
+            email: cleanEmail,
+            isConsumed: false,
+            isVerified: false,
+            expiresAt: { gte: now },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+        if (dbReset) resetSession = dbReset as AdminResetSessionData;
+      } catch (err) {
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not load persisted password reset session'
+        );
+        throw new AppError('Unable to verify the code right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
       }
     }
 
@@ -1126,7 +1127,7 @@ export class AdminAuthService {
         email: maskEmail(cleanEmail),
         otpLength: cleanOtp.length,
         hasMatchingRecord: !!resetSession,
-        sessionSource: resetSession ? (resetSession === memReset ? 'in-memory' : 'database') : 'none',
+        sessionSource: resetSession ? (env.NODE_ENV === 'test' ? 'test-memory' : 'database') : 'none',
       },
       '[AdminAuthService] OTP verification request received'
     );
@@ -1148,7 +1149,19 @@ export class AdminAuthService {
     }
 
     if (resetSession.attempts >= resetSession.maxAttempts) {
-      inMemoryResets.delete(cleanEmail);
+      if (env.NODE_ENV === 'test') {
+        inMemoryResets.delete(cleanEmail);
+      } else {
+        await prisma.adminPasswordReset.update({
+          where: { id: resetSession.id },
+          data: { isConsumed: true, consumedAt: now },
+        }).catch((err) => {
+          logger.error(
+            { errorCode: (err as { code?: string })?.code },
+            '[AdminAuthService] Could not consume exhausted password reset session'
+          );
+        });
+      }
       logger.warn(
         { action: 'VERIFY_RESET_OTP_MAX_ATTEMPTS', email: maskEmail(cleanEmail) },
         '[AdminAuthService] Maximum OTP verification attempts exceeded'
@@ -1156,7 +1169,32 @@ export class AdminAuthService {
       throw new AppError('Maximum verification attempts exceeded. Please restart password recovery.', 429, 'MAX_ATTEMPTS_EXCEEDED');
     }
 
-    resetSession.attempts++;
+    const attemptsBeforeVerification = resetSession.attempts;
+    if (env.NODE_ENV !== 'test') {
+      try {
+        const attemptUpdate = await prisma.adminPasswordReset.updateMany({
+          where: {
+            id: resetSession.id,
+            attempts: attemptsBeforeVerification,
+            isConsumed: false,
+            isVerified: false,
+            expiresAt: { gt: now },
+          },
+          data: { attempts: { increment: 1 } },
+        });
+        if (attemptUpdate.count !== 1) {
+          throw new AppError('Password recovery session is no longer active. Please request a new code.', 409, 'SESSION_NOT_ACTIVE');
+        }
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not persist OTP verification attempt'
+        );
+        throw new AppError('Unable to verify the code right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
+      }
+    }
+    resetSession.attempts = attemptsBeforeVerification + 1;
 
     // Decompose hash and salt (supports both pure hash with separate salt column, and composite hash:salt)
     const saltToUse = resetSession.salt || (resetSession.otpHash.includes(':') ? resetSession.otpHash.split(':')[1] : '');
@@ -1168,18 +1206,20 @@ export class AdminAuthService {
     }
 
     if (!isMatch) {
-      // Update attempts in DB
-      try {
-        await (prisma as any).adminPasswordReset.update({
-          where: { id: resetSession.id },
-          data: { attempts: resetSession.attempts },
-        });
-      } catch {
-        // Fallback
-      }
-
       if (resetSession.attempts >= resetSession.maxAttempts) {
-        inMemoryResets.delete(cleanEmail);
+        if (env.NODE_ENV === 'test') {
+          inMemoryResets.delete(cleanEmail);
+        } else {
+          await prisma.adminPasswordReset.update({
+            where: { id: resetSession.id },
+            data: { isConsumed: true, consumedAt: new Date() },
+          }).catch((err) => {
+            logger.error(
+              { errorCode: (err as { code?: string })?.code },
+              '[AdminAuthService] Could not consume exhausted password reset session'
+            );
+          });
+        }
         logger.warn(
           { action: 'VERIFY_RESET_OTP_MAX_ATTEMPTS', email: maskEmail(cleanEmail) },
           '[AdminAuthService] Maximum OTP verification attempts reached'
@@ -1208,28 +1248,47 @@ export class AdminAuthService {
     const resetTokenHash = `${tokenHash}:${tokenSalt}`;
     const resetTokenExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    resetSession.isVerified = true;
-    resetSession.verifiedAt = new Date();
-    resetSession.resetTokenHash = resetTokenHash;
-    resetSession.resetTokenExpiresAt = resetTokenExpiresAt;
-    resetSession.otpHash = ''; // Invalidate OTP immediately to prevent replay
-
-    try {
-      await (prisma as any).adminPasswordReset.update({
-        where: { id: resetSession.id },
-        data: {
-          isVerified: true,
-          verifiedAt: new Date(),
-          resetTokenHash,
-          resetTokenExpiresAt,
-          otpHash: '',
-        },
-      });
-    } catch {
-      // Fallback
+    const verifiedAt = new Date();
+    if (env.NODE_ENV !== 'test') {
+      try {
+        const verificationUpdate = await prisma.adminPasswordReset.updateMany({
+          where: {
+            id: resetSession.id,
+            otpHash: resetSession.otpHash,
+            attempts: resetSession.attempts,
+            isConsumed: false,
+            isVerified: false,
+            expiresAt: { gt: verifiedAt },
+          },
+          data: {
+            isVerified: true,
+            verifiedAt,
+            resetTokenHash,
+            resetTokenExpiresAt,
+            otpHash: '',
+          },
+        });
+        if (verificationUpdate.count !== 1) {
+          throw new AppError('Password recovery session is no longer active. Please request a new code.', 409, 'SESSION_NOT_ACTIVE');
+        }
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not persist successful OTP verification'
+        );
+        throw new AppError('Unable to verify the code right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
+      }
     }
 
-    inMemoryResets.set(cleanEmail, resetSession);
+    resetSession.isVerified = true;
+    resetSession.verifiedAt = verifiedAt;
+    resetSession.resetTokenHash = resetTokenHash;
+    resetSession.resetTokenExpiresAt = resetTokenExpiresAt;
+    resetSession.otpHash = '';
+    if (env.NODE_ENV === 'test') {
+      inMemoryResets.set(cleanEmail, resetSession);
+    }
 
     logger.info(
       {
@@ -1285,27 +1344,25 @@ export class AdminAuthService {
     }
 
     let resetSession: AdminResetSessionData | null = null;
-
-    try {
-      const dbReset = await (prisma as any).adminPasswordReset.findFirst({
-        where: {
-          email: cleanEmail,
-          isVerified: true,
-          isConsumed: false,
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      });
-      if (dbReset) {
-        resetSession = dbReset as unknown as AdminResetSessionData;
-      }
-    } catch {
-      // Fallback
-    }
-
-    const memReset = inMemoryResets.get(cleanEmail);
-    if (memReset && memReset.isVerified && !memReset.isConsumed) {
-      if (!resetSession || new Date(memReset.createdAt) > new Date(resetSession.createdAt)) {
-        resetSession = memReset;
+    if (env.NODE_ENV === 'test') {
+      resetSession = inMemoryResets.get(cleanEmail) || null;
+    } else {
+      try {
+        const dbReset = await prisma.adminPasswordReset.findFirst({
+          where: {
+            email: cleanEmail,
+            isVerified: true,
+            isConsumed: false,
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        });
+        if (dbReset) resetSession = dbReset as AdminResetSessionData;
+      } catch (err) {
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not load verified password reset session'
+        );
+        throw new AppError('Unable to reset the password right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
       }
     }
 
@@ -1313,16 +1370,24 @@ export class AdminAuthService {
       throw new AppError('Invalid or unverified password reset session. Please verify your OTP code first.', 400, 'INVALID_RESET_SESSION');
     }
 
-    if (resetSession.resetTokenExpiresAt && new Date() > new Date(resetSession.resetTokenExpiresAt)) {
+    if (!resetSession.resetTokenExpiresAt || new Date() > new Date(resetSession.resetTokenExpiresAt)) {
       throw new AppError('Password reset authorization token has expired. Please restart recovery.', 400, 'RESET_TOKEN_EXPIRED');
     }
 
     // Validate reset token hash
-    if (!resetSession.resetTokenHash || !resetSession.resetTokenHash.includes(':')) {
+    if (
+      !resetSession.resetTokenHash ||
+      !resetSession.resetTokenHash.includes(':') ||
+      !resetToken ||
+      resetToken.length > 256
+    ) {
       throw new AppError('Invalid reset authorization token.', 400, 'INVALID_RESET_TOKEN');
     }
 
     const [storedHash, tokenSalt] = resetSession.resetTokenHash.split(':');
+    if (!/^[a-f0-9]{64}$/i.test(storedHash) || !/^[a-f0-9]{32}$/i.test(tokenSalt)) {
+      throw new AppError('Invalid reset authorization token.', 400, 'INVALID_RESET_TOKEN');
+    }
     const computedHash = crypto.createHash('sha256').update(resetToken + tokenSalt).digest('hex');
 
     if (
@@ -1334,21 +1399,28 @@ export class AdminAuthService {
 
     // Locate administrator
     let admin: AdminUserRecord | null = null;
-    try {
-      const dbAdmin = await prisma.adminUser.findUnique({
-        where: { email: cleanEmail },
-      });
-      if (dbAdmin) admin = dbAdmin as AdminUserRecord;
-    } catch {
-      // Fallback
-    }
-
-    if (!admin && inMemoryAdmins.has(cleanEmail)) {
-      admin = inMemoryAdmins.get(cleanEmail)!;
+    if (env.NODE_ENV === 'test') {
+      admin = inMemoryAdmins.get(cleanEmail) || null;
+    } else {
+      try {
+        const dbAdmin = await prisma.adminUser.findUnique({
+          where: { email: cleanEmail },
+        });
+        if (dbAdmin) admin = dbAdmin as AdminUserRecord;
+      } catch (err) {
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not load administrator for password reset'
+        );
+        throw new AppError('Unable to reset the password right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
+      }
     }
 
     if (!admin) {
       throw new AppError('Administrator account not found.', 404, 'NOT_FOUND');
+    }
+    if (admin.id !== resetSession.adminUserId || admin.accountStatus !== AccountStatus.ACTIVE) {
+      throw new AppError('Invalid or unverified password reset session. Please verify your OTP code first.', 400, 'INVALID_RESET_SESSION');
     }
 
     // Hash new password using scrypt
@@ -1356,44 +1428,67 @@ export class AdminAuthService {
     const newHash = await hashPasswordAsync(newPassword, newSalt);
     const combinedHash = `${newHash}:${newSalt}`;
 
-    // Update AdminUser in DB
-    try {
-      await prisma.$transaction([
-        prisma.adminUser.update({
-          where: { id: admin.id },
-          data: {
-            passwordHash: combinedHash,
-            passwordSalt: newSalt,
-            mustChangePassword: false,
-          },
-        }),
-        (prisma as any).adminPasswordReset.update({
-          where: { id: resetSession.id },
-          data: {
-            isConsumed: true,
-            consumedAt: new Date(),
-          },
-        }),
-        // Invalidate previous refresh tokens for this admin
-        prisma.refreshToken.updateMany({
-          where: { adminId: admin.id, isRevoked: false },
-          data: { isRevoked: true },
-        }),
-      ]);
-    } catch {
-      // Non-blocking in fallback mode
+    const resetAt = new Date();
+    if (env.NODE_ENV !== 'test') {
+      try {
+        await prisma.$transaction(async (transaction) => {
+          const consumedReset = await transaction.adminPasswordReset.updateMany({
+            where: {
+              id: resetSession.id,
+              adminUserId: admin.id,
+              email: cleanEmail,
+              isVerified: true,
+              isConsumed: false,
+              resetTokenHash: resetSession.resetTokenHash,
+              resetTokenExpiresAt: { gt: resetAt },
+            },
+            data: { isConsumed: true, consumedAt: resetAt },
+          });
+          if (consumedReset.count !== 1) {
+            throw new AppError('Invalid or expired reset authorization token.', 400, 'INVALID_RESET_TOKEN');
+          }
+
+          await transaction.adminUser.update({
+            where: { id: admin.id },
+            data: {
+              passwordHash: combinedHash,
+              passwordSalt: newSalt,
+              mustChangePassword: false,
+            },
+          });
+          await transaction.refreshToken.updateMany({
+            where: { adminId: admin.id, isRevoked: false },
+            data: { isRevoked: true, revokedAt: resetAt },
+          });
+        });
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        logger.error(
+          { errorCode: (err as { code?: string })?.code },
+          '[AdminAuthService] Could not complete password reset transaction'
+        );
+        throw new AppError('Unable to reset the password right now. Please try again later.', 503, 'PASSWORD_RESET_UNAVAILABLE');
+      }
     }
 
-    // Update in-memory stores
-    admin.passwordHash = combinedHash;
-    admin.passwordSalt = newSalt;
-    admin.mustChangePassword = false;
-    admin.updatedAt = new Date();
-    inMemoryAdmins.set(cleanEmail, admin);
+    if (env.NODE_ENV === 'test') {
+      admin.passwordHash = combinedHash;
+      admin.passwordSalt = newSalt;
+      admin.mustChangePassword = false;
+      admin.updatedAt = resetAt;
+      inMemoryAdmins.set(cleanEmail, admin);
+    }
 
     resetSession.isConsumed = true;
-    resetSession.consumedAt = new Date();
-    inMemoryResets.delete(cleanEmail);
+    resetSession.consumedAt = resetAt;
+    if (env.NODE_ENV === 'test') {
+      inMemoryResets.delete(cleanEmail);
+    }
+    for (const [hash, token] of inMemoryAdminRefreshTokens.entries()) {
+      if (token.adminId === admin.id && !token.isRevoked) {
+        inMemoryAdminRefreshTokens.set(hash, { ...token, isRevoked: true, revokedAt: resetAt });
+      }
+    }
 
     // Record audit log
     await auditService.record({
@@ -1405,7 +1500,7 @@ export class AdminAuthService {
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
       metadata: {
-        email: cleanEmail,
+        email: maskEmail(cleanEmail),
         sessionsInvalidated: true,
       },
     });

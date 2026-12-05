@@ -3,6 +3,14 @@ import { IEmailProvider } from './index';
 import { logger } from '../../core/logging/logger';
 import { env } from '../../config/env';
 
+type ProviderAttemptStatus = 'accepted' | 'rejected' | 'unavailable' | 'unknown';
+
+export interface EmailDeliveryResult {
+  accepted: boolean;
+  uncertain: boolean;
+  provider?: string;
+}
+
 export interface EmailDeliveryAudit {
   id: string;
   recipient: string; // masked
@@ -40,18 +48,33 @@ export class EmailService implements IEmailProvider {
       .replace(/^["']+|["']+$/g, '')
       .trim();
     const match = raw.match(/^(.*?)\s*<([^>]+)>$/);
-    if (match) {
-      return {
-        name: match[1].trim() || 'Kings Taxi',
-        email: match[2].trim(),
-        full: raw,
-      };
-    }
+    const email = (env.EMAIL_FROM_ADDRESS || match?.[2] || raw).trim();
+    const name = (env.EMAIL_FROM_NAME || match?.[1] || 'Kings Taxi').trim();
     return {
-      name: 'Kings Taxi',
-      email: raw,
-      full: `Kings Taxi <${raw}>`,
+      name,
+      email,
+      full: `${name} <${email}>`,
     };
+  }
+
+  private async fetchWithTimeout(
+    url: string,
+    options: RequestInit,
+    timeoutMs = 8000
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      const responseBody = await response.arrayBuffer();
+      return new Response(responseBody.byteLength > 0 ? responseBody : null, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   private initTransporters(): void {
@@ -135,6 +158,14 @@ export class EmailService implements IEmailProvider {
    */
   public async verifyConnection(): Promise<{ success: boolean; latencyMs: number; provider: string; error?: string }> {
     const start = Date.now();
+    if (env.NODE_ENV === 'test') {
+      return {
+        success: false,
+        latencyMs: 0,
+        provider: 'Test mode',
+        error: 'Network diagnostics are disabled in unit tests',
+      };
+    }
 
     // 1. Check Brevo REST API if configured
     const brevoApiKey = env.BREVO_API_KEY || (env.SMTP_PASS?.startsWith('xkeysib-') ? env.SMTP_PASS : undefined);
@@ -216,13 +247,13 @@ export class EmailService implements IEmailProvider {
     subject: string,
     htmlContent: string,
     plainText: string
-  ): Promise<boolean> {
+  ): Promise<ProviderAttemptStatus> {
     const apiKey = env.BREVO_API_KEY || (env.SMTP_PASS?.startsWith('xkeysib-') ? env.SMTP_PASS : undefined);
-    if (!apiKey) return false;
+    if (!apiKey) return 'unavailable';
 
     const sender = this.getSenderDetails();
     try {
-      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      const res = await this.fetchWithTimeout('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: {
           'api-key': apiKey,
@@ -239,14 +270,31 @@ export class EmailService implements IEmailProvider {
       });
 
       if (res.ok) {
-        return true;
+        const responseBody = await res.json().catch(() => null) as
+          | { messageId?: unknown; code?: unknown }
+          | null;
+        const messageId =
+          typeof responseBody?.messageId === 'string' ? responseBody.messageId : undefined;
+        logger.info({ status: res.status, messageId }, '[EmailService] Brevo accepted email');
+        return 'accepted';
       }
-      const err = await res.json().catch(() => ({}));
-      logger.warn({ err }, '[EmailService] Brevo HTTPS REST API error response');
-      return false;
+      const responseBody = await res.json().catch(() => null) as
+        | { messageId?: unknown; code?: unknown }
+        | null;
+      const providerCode =
+        typeof responseBody?.code === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(responseBody.code)
+          ? responseBody.code
+          : undefined;
+      logger.warn({ status: res.status, providerCode }, '[EmailService] Brevo rejected email');
+      return res.status >= 500 || res.status === 408 || res.status === 429
+        ? 'unknown'
+        : 'rejected';
     } catch (err: any) {
-      logger.warn({ error: err.message }, '[EmailService] Brevo HTTPS REST API network request failed');
-      return false;
+      logger.warn(
+        { errorName: err?.name, errorCode: err?.code },
+        '[EmailService] Brevo request outcome is unknown'
+      );
+      return 'unknown';
     }
   }
 
@@ -258,12 +306,12 @@ export class EmailService implements IEmailProvider {
     subject: string,
     htmlContent: string,
     plainText: string
-  ): Promise<boolean> {
-    if (!env.RESEND_API_KEY) return false;
+  ): Promise<ProviderAttemptStatus> {
+    if (!env.RESEND_API_KEY) return 'unavailable';
 
     const sender = this.getSenderDetails();
     try {
-      const res = await fetch('https://api.resend.com/emails', {
+      const res = await this.fetchWithTimeout('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${env.RESEND_API_KEY}`,
@@ -278,11 +326,74 @@ export class EmailService implements IEmailProvider {
         }),
       });
 
-      return res.ok;
+      const responseBody = await res.json().catch(() => null) as
+        | { id?: unknown; name?: unknown }
+        | null;
+      if (res.ok) {
+        const messageId = typeof responseBody?.id === 'string' ? responseBody.id : undefined;
+        logger.info({ status: res.status, messageId }, '[EmailService] Resend accepted email');
+        return 'accepted';
+      }
+
+      const providerCode =
+        typeof responseBody?.name === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(responseBody.name)
+          ? responseBody.name
+          : undefined;
+      logger.warn({ status: res.status, providerCode }, '[EmailService] Resend rejected email');
+      return res.status >= 500 || res.status === 408 || res.status === 429
+        ? 'unknown'
+        : 'rejected';
     } catch (err: any) {
-      logger.warn({ error: err.message }, '[EmailService] Resend HTTPS REST API network request failed');
-      return false;
+      logger.warn(
+        { errorName: err?.name, errorCode: err?.code },
+        '[EmailService] Resend request outcome is unknown'
+      );
+      return 'unknown';
     }
+  }
+
+  private async sendViaHttpApis(params: {
+    to: string;
+    recipientName: string;
+    subject: string;
+    htmlContent: string;
+    plainText: string;
+  }): Promise<{ status: ProviderAttemptStatus; provider?: string }> {
+    const brevoStatus = await this.sendViaBrevoApi(
+      params.to,
+      params.recipientName,
+      params.subject,
+      params.htmlContent,
+      params.plainText
+    );
+    if (brevoStatus === 'accepted' || brevoStatus === 'unknown') {
+      return { status: brevoStatus, provider: 'Brevo HTTPS API' };
+    }
+
+    const resendStatus = await this.sendViaResendApi(
+      params.to,
+      params.subject,
+      params.htmlContent,
+      params.plainText
+    );
+    if (resendStatus === 'accepted' || resendStatus === 'unknown') {
+      return { status: resendStatus, provider: 'Resend HTTPS API' };
+    }
+
+    return {
+      status: brevoStatus === 'rejected' || resendStatus === 'rejected' ? 'rejected' : 'unavailable',
+    };
+  }
+
+  private canRetrySmtpAfterFailure(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const details = error as { code?: unknown; command?: unknown; responseCode?: unknown };
+    const responseCode = Number(details.responseCode);
+    if (responseCode >= 400 && responseCode < 600) return true;
+
+    const code = typeof details.code === 'string' ? details.code.toUpperCase() : '';
+    const command = typeof details.command === 'string' ? details.command.toUpperCase() : '';
+    return command !== 'DATA' && ['ECONNECTION', 'ECONNREFUSED', 'ENOTFOUND'].includes(code);
   }
 
   /**
@@ -293,8 +404,8 @@ export class EmailService implements IEmailProvider {
     const maskedTo = this.maskEmail(to);
 
     // 1. Validate email format
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(to.trim())) {
+    const recipientEmailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!recipientEmailRegex.test(to.trim())) {
       logger.warn({ recipient: maskedTo }, '[EmailService] Invalid recipient email address');
       this.recordAudit({
         id: `aud_${Date.now()}`,
@@ -309,7 +420,7 @@ export class EmailService implements IEmailProvider {
     }
 
     // In non-production test mode where SMTP is deliberately unconfigured, simulate safely
-    if (!this.primaryTransporter && !env.BREVO_API_KEY && !env.RESEND_API_KEY && env.NODE_ENV === 'test') {
+    if (env.NODE_ENV === 'test') {
       logger.info({ recipient: maskedTo }, '[EmailService] [TEST MODE] Simulating email delivery');
       this.recordAudit({
         id: `aud_${Date.now()}`,
@@ -489,11 +600,19 @@ Thank you for choosing Kings Taxi. Your six-digit verification code is:
 Kings Taxi Transport Service, Gondar, Ethiopia.
     `.trim();
 
-    // 2. Try HTTPS REST API first if configured (immune to firewall port blocks)
-    const sentViaBrevoApi = await this.sendViaBrevoApi(to, recipientName, subject, htmlContent, plainText);
-    if (sentViaBrevoApi) {
+    const httpDelivery = await this.sendViaHttpApis({
+      to,
+      recipientName,
+      subject,
+      htmlContent,
+      plainText,
+    });
+    if (httpDelivery.status === 'accepted') {
       const durationMs = Date.now() - startTime;
-      logger.info({ recipient: maskedTo, durationMs }, '[EmailService] OTP email delivered via Brevo HTTPS API');
+      logger.info(
+        { recipient: maskedTo, provider: httpDelivery.provider, durationMs },
+        '[EmailService] OTP email accepted by provider'
+      );
       this.recordAudit({
         id: `aud_${Date.now()}`,
         recipient: maskedTo,
@@ -501,25 +620,28 @@ Kings Taxi Transport Service, Gondar, Ethiopia.
         status: 'SUCCESS',
         timestamp: new Date().toISOString(),
         durationMs,
-        provider: 'Brevo HTTPS API',
+        provider: httpDelivery.provider,
       });
       return true;
     }
 
-    const sentViaResendApi = await this.sendViaResendApi(to, subject, htmlContent, plainText);
-    if (sentViaResendApi) {
+    if (httpDelivery.status === 'unknown') {
       const durationMs = Date.now() - startTime;
-      logger.info({ recipient: maskedTo, durationMs }, '[EmailService] OTP email delivered via Resend HTTPS API');
+      logger.error(
+        { recipient: maskedTo, provider: httpDelivery.provider, durationMs },
+        '[EmailService] OTP email provider outcome is unknown; skipping fallback to prevent duplicates'
+      );
       this.recordAudit({
         id: `aud_${Date.now()}`,
         recipient: maskedTo,
         purpose: 'OTP_VERIFICATION',
-        status: 'SUCCESS',
+        status: 'FAILED',
         timestamp: new Date().toISOString(),
         durationMs,
-        provider: 'Resend HTTPS API',
+        provider: httpDelivery.provider,
+        errorMessage: 'Provider response was not confirmed',
       });
-      return true;
+      return false;
     }
 
     // 3. Try Primary SMTP Transporter
@@ -617,12 +739,17 @@ Kings Taxi Transport Service, Gondar, Ethiopia.
   /**
    * Dispatches Kings Taxi branded Super Admin password reset OTP verification email
    */
-  async sendAdminPasswordResetOtpEmail(to: string, otp: string, recipientName: string): Promise<boolean> {
+  async sendAdminPasswordResetOtpEmail(
+    to: string,
+    otp: string,
+    recipientName: string
+  ): Promise<EmailDeliveryResult> {
     const startTime = Date.now();
-    const maskedTo = this.maskEmail(to);
+    const recipient = to.trim().toLowerCase();
+    const maskedTo = this.maskEmail(recipient);
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(to.trim())) {
+    const recipientEmailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!recipientEmailRegex.test(recipient)) {
       logger.warn({ recipient: maskedTo }, '[EmailService] Invalid recipient email address for admin password reset');
       this.recordAudit({
         id: `aud_${Date.now()}`,
@@ -633,10 +760,15 @@ Kings Taxi Transport Service, Gondar, Ethiopia.
         durationMs: Date.now() - startTime,
         errorMessage: 'Invalid recipient email format',
       });
-      return false;
+      return { accepted: false, uncertain: false };
     }
 
-    if (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test') {
+    if (!/^\d{6}$/.test(otp)) {
+      logger.warn({ recipient: maskedTo }, '[EmailService] Invalid administrator OTP email payload');
+      return { accepted: false, uncertain: false };
+    }
+
+    if (env.NODE_ENV === 'test') {
       logger.info({ recipient: maskedTo }, '[EmailService] [TEST MODE] Simulating admin password reset email delivery');
       this.recordAudit({
         id: `aud_${Date.now()}`,
@@ -647,11 +779,35 @@ Kings Taxi Transport Service, Gondar, Ethiopia.
         durationMs: 5,
         provider: 'Test Simulator',
       });
-      return true;
+      return { accepted: true, uncertain: false, provider: 'Test Simulator' };
     }
 
     const sender = this.getSenderDetails();
+    const senderEmailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (
+      !senderEmailRegex.test(sender.email) ||
+      (env.NODE_ENV === 'production' &&
+        !process.env.SMTP_FROM?.trim() &&
+        !process.env.EMAIL_FROM_ADDRESS?.trim())
+    ) {
+      logger.error(
+        { recipient: maskedTo, senderConfigured: Boolean(process.env.SMTP_FROM || process.env.EMAIL_FROM_ADDRESS) },
+        '[EmailService] Administrator password reset sender configuration is missing or invalid'
+      );
+      this.recordAudit({
+        id: `aud_${Date.now()}`,
+        recipient: maskedTo,
+        purpose: 'ADMIN_PASSWORD_RESET_OTP',
+        status: 'FAILED',
+        timestamp: new Date().toISOString(),
+        durationMs: Date.now() - startTime,
+        errorMessage: 'Sender configuration is missing or invalid',
+      });
+      return { accepted: false, uncertain: false };
+    }
     const subject = 'Kings Taxi — Password Reset Verification Code';
+    const displayName = (recipientName || 'Administrator').replace(/[\r\n]/g, ' ').slice(0, 128);
+    const escapedDisplayName = this.escapeHtml(displayName);
 
     const htmlContent = `
 <!DOCTYPE html>
@@ -771,7 +927,7 @@ Kings Taxi Transport Service, Gondar, Ethiopia.
       <div class="brand-sub">SUPER ADMIN PORTAL &bull; SECURITY</div>
     </div>
     <div class="content">
-      <p class="greeting">Hello <strong>${recipientName || 'Administrator'}</strong>,</p>
+      <p class="greeting">Hello <strong>${escapedDisplayName}</strong>,</p>
       <p class="message">
         We received a request to reset the password for your Kings Taxi Super Admin account. Use the six-digit verification code below to authorize your password reset:
       </p>
@@ -803,7 +959,7 @@ Kings Taxi Transport Service, Gondar, Ethiopia.
 KINGS TAXI — SUPER ADMIN SECURITY
 ==================================================
 
-Hello ${recipientName || 'Administrator'},
+Hello ${displayName},
 
 We received a request to reset the password for your Kings Taxi Super Admin account.
 Your six-digit password reset verification code is:
@@ -817,11 +973,19 @@ Your six-digit password reset verification code is:
 Kings Taxi Transportation & Tourism Platform.
     `.trim();
 
-    // 1. Try Brevo HTTPS REST API
-    const sentViaBrevoApi = await this.sendViaBrevoApi(to, recipientName, subject, htmlContent, plainText);
-    if (sentViaBrevoApi) {
+    const httpDelivery = await this.sendViaHttpApis({
+      to: recipient,
+      recipientName: displayName,
+      subject,
+      htmlContent,
+      plainText,
+    });
+    if (httpDelivery.status === 'accepted') {
       const durationMs = Date.now() - startTime;
-      logger.info({ recipient: maskedTo, durationMs }, '[EmailService] Admin reset OTP email delivered via Brevo HTTPS API');
+      logger.info(
+        { recipient: maskedTo, provider: httpDelivery.provider, durationMs },
+        '[EmailService] Admin reset OTP email accepted by provider'
+      );
       this.recordAudit({
         id: `aud_${Date.now()}`,
         recipient: maskedTo,
@@ -829,29 +993,31 @@ Kings Taxi Transportation & Tourism Platform.
         status: 'SUCCESS',
         timestamp: new Date().toISOString(),
         durationMs,
-        provider: 'Brevo HTTPS API',
+        provider: httpDelivery.provider,
       });
-      return true;
+      return { accepted: true, uncertain: false, provider: httpDelivery.provider };
     }
 
-    // 2. Try Resend HTTPS REST API
-    const sentViaResendApi = await this.sendViaResendApi(to, subject, htmlContent, plainText);
-    if (sentViaResendApi) {
+    if (httpDelivery.status === 'unknown') {
       const durationMs = Date.now() - startTime;
-      logger.info({ recipient: maskedTo, durationMs }, '[EmailService] Admin reset OTP email delivered via Resend HTTPS API');
+      logger.error(
+        { recipient: maskedTo, provider: httpDelivery.provider, durationMs },
+        '[EmailService] Admin reset OTP provider outcome is unknown; skipping fallback to prevent duplicates'
+      );
       this.recordAudit({
         id: `aud_${Date.now()}`,
         recipient: maskedTo,
         purpose: 'ADMIN_PASSWORD_RESET_OTP',
-        status: 'SUCCESS',
+        status: 'FAILED',
         timestamp: new Date().toISOString(),
         durationMs,
-        provider: 'Resend HTTPS API',
+        provider: httpDelivery.provider,
+        errorMessage: 'Provider response was not confirmed',
       });
-      return true;
+      return { accepted: false, uncertain: true, provider: httpDelivery.provider };
     }
 
-    // 3. Try Primary / Fallback SMTP
+    // Try SMTP only after HTTP providers definitively rejected or were not configured.
     if (!this.primaryTransporter) {
       this.initTransporters();
     }
@@ -860,16 +1026,21 @@ Kings Taxi Transportation & Tourism Platform.
       try {
         const info = await this.primaryTransporter.sendMail({
           from: sender.full,
-          to,
+          to: recipient,
           subject,
           text: plainText,
           html: htmlContent,
         });
 
+        if ((info.accepted?.length ?? 0) === 0) {
+          logger.error({ recipient: maskedTo }, '[EmailService] SMTP did not accept administrator reset email');
+          return { accepted: false, uncertain: false };
+        }
+
         const durationMs = Date.now() - startTime;
         logger.info(
           { recipient: maskedTo, messageId: info.messageId, durationMs },
-          '[EmailService] Admin reset OTP email delivered successfully via primary SMTP'
+          '[EmailService] Admin reset OTP email accepted by primary SMTP'
         );
 
         this.recordAudit({
@@ -882,27 +1053,50 @@ Kings Taxi Transportation & Tourism Platform.
           provider: `SMTP (${env.SMTP_HOST}:${env.SMTP_PORT})`,
         });
 
-        return true;
+        return { accepted: true, uncertain: false, provider: `SMTP (${env.SMTP_HOST}:${env.SMTP_PORT})` };
       } catch (primaryErr: any) {
+        const safeToFallback = this.canRetrySmtpAfterFailure(primaryErr);
         logger.warn(
-          { recipient: maskedTo, error: primaryErr.message },
-          '[EmailService] Primary SMTP delivery failed for admin reset; trying fallback'
+          {
+            recipient: maskedTo,
+            errorCode: primaryErr?.code,
+            responseCode: primaryErr?.responseCode,
+            fallbackAttempted: Boolean(this.fallbackTransporter && safeToFallback),
+          },
+          '[EmailService] Primary SMTP delivery failed for admin reset'
         );
+
+        if (!safeToFallback) {
+          this.recordAudit({
+            id: `aud_${Date.now()}`,
+            recipient: maskedTo,
+            purpose: 'ADMIN_PASSWORD_RESET_OTP',
+            status: 'FAILED',
+            timestamp: new Date().toISOString(),
+            durationMs: Date.now() - startTime,
+            errorMessage: 'SMTP delivery outcome could not be confirmed',
+          });
+          return { accepted: false, uncertain: true, provider: 'SMTP' };
+        }
 
         if (this.fallbackTransporter) {
           try {
             const info = await this.fallbackTransporter.sendMail({
               from: sender.full,
-              to,
+              to: recipient,
               subject,
               text: plainText,
               html: htmlContent,
             });
 
+            if ((info.accepted?.length ?? 0) === 0) {
+              return { accepted: false, uncertain: false, provider: 'SMTP Fallback' };
+            }
+
             const durationMs = Date.now() - startTime;
             logger.info(
               { recipient: maskedTo, messageId: info.messageId, durationMs },
-              '[EmailService] Admin reset OTP email delivered successfully via fallback SMTP (port 2525)'
+              '[EmailService] Admin reset OTP email accepted by fallback SMTP (port 2525)'
             );
 
             this.recordAudit({
@@ -915,9 +1109,14 @@ Kings Taxi Transportation & Tourism Platform.
               provider: `SMTP Fallback (${env.SMTP_HOST}:2525)`,
             });
 
-            return true;
+            return { accepted: true, uncertain: false, provider: `SMTP Fallback (${env.SMTP_HOST}:2525)` };
           } catch (fallbackErr: any) {
-            logger.error({ recipient: maskedTo, error: fallbackErr.message }, '[EmailService] Fallback SMTP failed');
+            logger.error(
+              { recipient: maskedTo, errorCode: fallbackErr?.code, responseCode: fallbackErr?.responseCode },
+              '[EmailService] Fallback SMTP failed'
+            );
+            const uncertain = !this.canRetrySmtpAfterFailure(fallbackErr);
+            return { accepted: false, uncertain, provider: 'SMTP Fallback' };
           }
         }
       }
@@ -936,7 +1135,7 @@ Kings Taxi Transportation & Tourism Platform.
       errorMessage: 'All email delivery transports failed (SMTP and HTTPS API)',
     });
 
-    return false;
+    return { accepted: false, uncertain: false };
   }
 
   async sendSecurityAlert(to: string, title: string, details: string): Promise<boolean> {
@@ -982,7 +1181,7 @@ Kings Taxi Transportation & Tourism Platform.
     htmlContent: string;
     plainText: string;
     purpose: string;
-  }): Promise<{ success: boolean; provider?: string; error?: string }> {
+  }): Promise<{ success: boolean; provider?: string; error?: string; uncertain?: boolean }> {
     const startTime = Date.now();
     const maskedTo = this.maskEmail(params.to);
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1000,7 +1199,7 @@ Kings Taxi Transportation & Tourism Platform.
       return { success: false, error: 'Invalid recipient email format' };
     }
 
-    if (!this.primaryTransporter && !env.BREVO_API_KEY && !env.RESEND_API_KEY && env.NODE_ENV === 'test') {
+    if (env.NODE_ENV === 'test') {
       logger.info({ recipient: maskedTo, purpose: params.purpose }, '[EmailService] [TEST MODE] Simulating email delivery');
       this.recordAudit({
         id: `aud_${Date.now()}`,
@@ -1015,10 +1214,13 @@ Kings Taxi Transportation & Tourism Platform.
     }
 
     const sender = this.getSenderDetails();
-
-    if (await this.sendViaBrevoApi(params.to, params.recipientName, params.subject, params.htmlContent, params.plainText)) {
+    const httpDelivery = await this.sendViaHttpApis(params);
+    if (httpDelivery.status === 'accepted') {
       const durationMs = Date.now() - startTime;
-      logger.info({ recipient: maskedTo, purpose: params.purpose, durationMs }, '[EmailService] Delivered via Brevo HTTPS API');
+      logger.info(
+        { recipient: maskedTo, purpose: params.purpose, provider: httpDelivery.provider, durationMs },
+        '[EmailService] Email accepted by HTTPS provider'
+      );
       this.recordAudit({
         id: `aud_${Date.now()}`,
         recipient: maskedTo,
@@ -1026,31 +1228,33 @@ Kings Taxi Transportation & Tourism Platform.
         status: 'SUCCESS',
         timestamp: new Date().toISOString(),
         durationMs,
-        provider: 'Brevo HTTPS API',
+        provider: httpDelivery.provider,
       });
-      return { success: true, provider: 'Brevo HTTPS API' };
+      return { success: true, provider: httpDelivery.provider };
     }
 
-    if (await this.sendViaResendApi(params.to, params.subject, params.htmlContent, params.plainText)) {
-      const durationMs = Date.now() - startTime;
-      logger.info({ recipient: maskedTo, purpose: params.purpose, durationMs }, '[EmailService] Delivered via Resend HTTPS API');
+    if (httpDelivery.status === 'unknown') {
+      logger.error(
+        { recipient: maskedTo, purpose: params.purpose, provider: httpDelivery.provider },
+        '[EmailService] HTTPS provider outcome is unknown; skipping fallback to prevent duplicate email'
+      );
       this.recordAudit({
         id: `aud_${Date.now()}`,
         recipient: maskedTo,
         purpose: params.purpose,
-        status: 'SUCCESS',
+        status: 'FAILED',
         timestamp: new Date().toISOString(),
-        durationMs,
-        provider: 'Resend HTTPS API',
+        durationMs: Date.now() - startTime,
+        provider: httpDelivery.provider,
+        errorMessage: 'Provider response was not confirmed',
       });
-      return { success: true, provider: 'Resend HTTPS API' };
+      return { success: false, error: 'Provider response was not confirmed', uncertain: true };
     }
 
     if (!this.primaryTransporter) {
       this.initTransporters();
     }
 
-    let lastError = 'No email provider credentials configured (SMTP or HTTPS API)';
     if (this.primaryTransporter) {
       try {
         const info = await this.primaryTransporter.sendMail({
@@ -1060,8 +1264,12 @@ Kings Taxi Transportation & Tourism Platform.
           text: params.plainText,
           html: params.htmlContent,
         });
+        if ((info.accepted?.length ?? 0) === 0) {
+          logger.warn({ recipient: maskedTo, purpose: params.purpose }, '[EmailService] SMTP rejected email recipient');
+          return { success: false, error: 'SMTP did not accept the recipient' };
+        }
         const durationMs = Date.now() - startTime;
-        logger.info({ recipient: maskedTo, messageId: info.messageId, purpose: params.purpose, durationMs }, '[EmailService] Delivered via primary SMTP');
+        logger.info({ recipient: maskedTo, messageId: info.messageId, purpose: params.purpose, durationMs }, '[EmailService] Email accepted by primary SMTP');
         this.recordAudit({
           id: info.messageId || `aud_${Date.now()}`,
           recipient: maskedTo,
@@ -1073,8 +1281,29 @@ Kings Taxi Transportation & Tourism Platform.
         });
         return { success: true, provider: `SMTP (${env.SMTP_HOST}:${env.SMTP_PORT})` };
       } catch (primaryErr: any) {
-        lastError = primaryErr?.message || 'Primary SMTP failed';
-        logger.warn({ recipient: maskedTo, error: lastError }, '[EmailService] Primary SMTP failed; checking fallback');
+        const safeToFallback = this.canRetrySmtpAfterFailure(primaryErr);
+        logger.warn(
+          {
+            recipient: maskedTo,
+            purpose: params.purpose,
+            errorCode: primaryErr?.code,
+            responseCode: primaryErr?.responseCode,
+            fallbackAttempted: Boolean(this.fallbackTransporter && safeToFallback),
+          },
+          '[EmailService] Primary SMTP delivery failed'
+        );
+        if (!safeToFallback) {
+          this.recordAudit({
+            id: `aud_${Date.now()}`,
+            recipient: maskedTo,
+            purpose: params.purpose,
+            status: 'FAILED',
+            timestamp: new Date().toISOString(),
+            durationMs: Date.now() - startTime,
+            errorMessage: 'SMTP delivery outcome could not be confirmed',
+          });
+          return { success: false, error: 'SMTP delivery outcome could not be confirmed', uncertain: true };
+        }
 
         if (this.fallbackTransporter) {
           try {
@@ -1085,8 +1314,11 @@ Kings Taxi Transportation & Tourism Platform.
               text: params.plainText,
               html: params.htmlContent,
             });
+            if ((info.accepted?.length ?? 0) === 0) {
+              return { success: false, error: 'SMTP fallback did not accept the recipient' };
+            }
             const durationMs = Date.now() - startTime;
-            logger.info({ recipient: maskedTo, messageId: info.messageId, purpose: params.purpose, durationMs }, '[EmailService] Delivered via fallback SMTP');
+            logger.info({ recipient: maskedTo, messageId: info.messageId, purpose: params.purpose, durationMs }, '[EmailService] Email accepted by fallback SMTP');
             this.recordAudit({
               id: info.messageId || `aud_${Date.now()}`,
               recipient: maskedTo,
@@ -1098,8 +1330,13 @@ Kings Taxi Transportation & Tourism Platform.
             });
             return { success: true, provider: `SMTP Fallback (${env.SMTP_HOST}:2525)` };
           } catch (fallbackErr: any) {
-            lastError = fallbackErr?.message || lastError;
-            logger.error({ recipient: maskedTo, error: lastError }, '[EmailService] Fallback SMTP failed');
+            logger.error(
+              { recipient: maskedTo, purpose: params.purpose, errorCode: fallbackErr?.code, responseCode: fallbackErr?.responseCode },
+              '[EmailService] Fallback SMTP failed'
+            );
+            if (!this.canRetrySmtpAfterFailure(fallbackErr)) {
+              return { success: false, error: 'SMTP fallback delivery outcome could not be confirmed', uncertain: true };
+            }
           }
         }
       }
@@ -1114,9 +1351,16 @@ Kings Taxi Transportation & Tourism Platform.
       status: 'FAILED',
       timestamp: new Date().toISOString(),
       durationMs,
-      errorMessage: lastError,
+      errorMessage: httpDelivery.status === 'rejected'
+        ? 'Configured email providers rejected the delivery'
+        : 'No email provider is available',
     });
-    return { success: false, error: lastError };
+    return {
+      success: false,
+      error: httpDelivery.status === 'rejected'
+        ? 'Configured email providers rejected the delivery'
+        : 'No email provider is available',
+    };
   }
 
   /**
