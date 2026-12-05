@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { AdminSidebar } from '../../components/layout/AdminSidebar';
 import { AdminHeader } from '../../components/layout/AdminHeader';
@@ -17,25 +17,43 @@ export default function DashboardLayout({
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const authCheckStarted = useRef(false);
 
-  // Authenticate session and restore sidebar collapsed state
   useEffect(() => {
+    if (authCheckStarted.current) return;
+    authCheckStarted.current = true;
     setMounted(true);
     const session = AuthService.getStoredSession();
 
-    // Enforce authentication: redirect unauthenticated sessions to /login
     if (!session.token || !session.user) {
       setIsAuthenticated(false);
-      router.replace('/login');
+      const requestedPath = `${window.location.pathname}${window.location.search}`;
+      void AuthService.logout();
+      router.replace(`/login?next=${encodeURIComponent(requestedPath)}`);
       return;
     }
-
-    setIsAuthenticated(true);
 
     const saved = localStorage.getItem('kt_sidebar_collapsed');
     if (saved === 'true') {
       setIsCollapsed(true);
     }
+
+    let active = true;
+    void AuthService.verifySession().then((result) => {
+      if (!active) return;
+      if (result.success && result.user) {
+        setIsAuthenticated(true);
+        return;
+      }
+      setIsAuthenticated(false);
+      void AuthService.logout();
+      const requestedPath = `${window.location.pathname}${window.location.search}`;
+      router.replace(`/login?expired=1&next=${encodeURIComponent(requestedPath)}`);
+    });
+
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   const handleToggleCollapse = () => {
@@ -46,7 +64,6 @@ export default function DashboardLayout({
     });
   };
 
-  // Prevent dashboard content flashing before authentication verification
   if (isAuthenticated !== true) {
     return (
       <div

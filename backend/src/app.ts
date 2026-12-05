@@ -14,6 +14,7 @@ import { errorHandler } from './core/errors/errorHandler';
 import { apiV1Router } from './routes';
 import { swaggerRouter } from './config/swagger';
 import { supportController } from './modules/support/support.controller';
+import { authenticateToken, requireRole } from './core/middleware/auth.middleware';
 
 export function createApp(): Express {
   const app = express();
@@ -65,6 +66,20 @@ export function createApp(): Express {
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
+  app.use((req, res, next) => {
+    if (
+      req.path.startsWith(`${env.API_PREFIX}/admin/`) ||
+      req.path.startsWith(`${env.API_PREFIX}/support/admin/`) ||
+      req.path.startsWith(`${env.API_PREFIX}/auth/admin/`) ||
+      req.path.startsWith('/admin/')
+    ) {
+      res.setHeader('Cache-Control', 'no-store, max-age=0, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+    next();
+  });
+
   // Static uploads directory for media assets
   const uploadsDir = fs.existsSync(path.join(process.cwd(), 'public/uploads'))
     ? path.join(process.cwd(), 'public/uploads')
@@ -81,8 +96,18 @@ export function createApp(): Express {
   app.use(env.API_PREFIX, apiV1Router);
 
   // Dedicated direct browser routes for Super Admin Portals
-  app.get('/admin/support', (req, res) => supportController.renderDashboard(req, res));
-  app.get('/admin/support/dashboard', (req, res) => supportController.renderDashboard(req, res));
+  app.get(
+    '/admin/support',
+    authenticateToken,
+    requireRole(['ADMIN', 'SUPER_ADMIN']),
+    (req, res) => supportController.renderDashboard(req, res)
+  );
+  app.get(
+    '/admin/support/dashboard',
+    authenticateToken,
+    requireRole(['ADMIN', 'SUPER_ADMIN']),
+    (req, res) => supportController.renderDashboard(req, res)
+  );
 
   // 10. Root redirect to API documentation or health
   app.get('/', (_req, res) => {

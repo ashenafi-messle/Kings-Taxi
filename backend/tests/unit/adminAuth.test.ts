@@ -1,10 +1,36 @@
 import { describe, it, expect } from 'vitest';
+import jwt from 'jsonwebtoken';
+import { UserRoleType } from '@prisma/client';
 import { adminAuthService, SUPER_ADMIN_PERMISSIONS } from '../../src/modules/auth/adminAuth.service';
 import { hospitalityBookingService, fallbackHotelBookingsCache } from '../../src/modules/hospitality/booking.service';
 import { heritageTourBookingService } from '../../src/modules/heritage/booking.service';
 import { notificationService } from '../../src/modules/notifications/notification.service';
 
 describe('Admin Authentication & Real Account Provisioning', () => {
+  it('binds access tokens to revocable administrator sessions', async () => {
+    const login = await adminAuthService.login({
+      email: 'admin@kingstaxi.et',
+      password: 'Admin@123',
+    });
+    const claims = jwt.decode(login.token) as {
+      sub: string;
+      role: UserRoleType;
+      sessionId: string;
+      permissions: string[];
+    };
+
+    expect(claims.sessionId).toBeTruthy();
+    expect(claims.permissions).toContain('manage_all');
+    expect(
+      await adminAuthService.isSessionActive(claims.sub, claims.sessionId, claims.role)
+    ).toBe(true);
+
+    await adminAuthService.logout(login.refreshToken);
+    expect(
+      await adminAuthService.isSessionActive(claims.sub, claims.sessionId, claims.role)
+    ).toBe(false);
+  });
+
   it('authenticates Account 1 (ashurack664@gmail.com) with real credentials and unlocks full access directly', async () => {
     const res = await adminAuthService.login({
       email: 'ashurack664@gmail.com',

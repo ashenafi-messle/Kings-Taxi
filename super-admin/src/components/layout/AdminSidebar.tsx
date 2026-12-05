@@ -104,9 +104,9 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     };
   }, [isMobileOpen]);
 
-  const handleLogout = async () => {
-    await AuthService.logout();
-    window.location.href = '/login';
+  const handleLogout = () => {
+    void AuthService.logout();
+    window.location.replace('/login');
   };
 
   const isActive = (href: string) => {

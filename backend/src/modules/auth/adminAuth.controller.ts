@@ -1,42 +1,84 @@
 import { Request, Response } from 'express';
 import { adminAuthService } from './adminAuth.service';
 import { ApiResponse } from '../../core/response/apiResponse';
+import { env } from '../../config/env';
+import { z } from 'zod';
+
+const adminLoginSchema = z.object({
+  email: z.string().trim().email().max(254),
+  password: z.string().min(1).max(128),
+});
+
+function adminRefreshCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: env.NODE_ENV === 'production',
+    sameSite: env.NODE_ENV === 'production' ? ('none' as const) : ('lax' as const),
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: `${env.API_PREFIX}/auth/admin`,
+  };
+}
+
+function adminRefreshClearCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: env.NODE_ENV === 'production',
+    sameSite: env.NODE_ENV === 'production' ? ('none' as const) : ('lax' as const),
+    path: `${env.API_PREFIX}/auth/admin`,
+  };
+}
+
+function isTrustedAdminOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+  const configuredOrigins = (env.CORS_ORIGINS || '')
+    .split(',')
+    .map((value) => value.trim().replace(/\/+$/, ''))
+    .filter((value) => value && value !== '*');
+  return (
+    configuredOrigins.includes(normalizedOrigin) ||
+    normalizedOrigin === 'https://kings-taxi.vercel.app' ||
+    /^https:\/\/kings-taxi([a-zA-Z0-9_-]*)\.vercel\.app$/.test(normalizedOrigin) ||
+    (env.NODE_ENV !== 'production' && /^http:\/\/localhost(:\d+)?$/.test(normalizedOrigin))
+  );
+}
+
+function getAdminRefreshCookie(req: Request): string | undefined {
+  const match = req.headers.cookie?.match(/(?:^|;\s*)kt_admin_refresh_token=([^;]+)/);
+  return match?.[1] ? decodeURIComponent(match[1]) : undefined;
+}
 
 export class AdminAuthController {
   public static async login(req: Request, res: Response) {
-    try {
-      const { email, password } = req.body;
-      if (!email || !password) {
-        ApiResponse.badRequest(res, 'Administrator email and password are required.');
-        return;
-      }
+    res.setHeader('Cache-Control', 'no-store');
+    const parsed = adminLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      ApiResponse.error(res, 'INVALID_CREDENTIALS', 'Invalid email or password.', 401);
+      return;
+    }
 
+    try {
       const ipAddress = req.ip || (req.headers['x-forwarded-for'] as string);
       const userAgent = req.headers['user-agent'];
 
       const result = await adminAuthService.login({
-        email,
-        password,
+        email: parsed.data.email,
+        password: parsed.data.password,
         ipAddress,
         userAgent,
       });
 
-      // Attach HttpOnly, Secure SameSite=none cookie
-      try {
-        res.cookie('kt_admin_refresh_token', result.refreshToken, {
-          httpOnly: true,
-          secure: true,
-          sameSite: 'none',
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-          path: '/api/v1/auth/admin',
-        });
-      } catch {
-        // Non-blocking
-      }
-
-      ApiResponse.success(res, result, 'Administrator authenticated successfully');
+      res.cookie('kt_admin_refresh_token', result.refreshToken, adminRefreshCookieOptions());
+      const { refreshToken: _refreshToken, ...clientResult } = result;
+      ApiResponse.success(res, clientResult, 'Administrator authenticated successfully');
     } catch (err: any) {
-      ApiResponse.error(res, 'AUTH_ERROR', err.message || 'Authentication failed', err.statusCode || 401);
+      const unavailable = err?.statusCode === 503;
+      ApiResponse.error(
+        res,
+        unavailable ? 'SERVICE_UNAVAILABLE' : 'INVALID_CREDENTIALS',
+        unavailable ? 'Authentication service is temporarily unavailable.' : 'Invalid email or password.',
+        unavailable ? 503 : 401
+      );
     }
   }
 
@@ -182,12 +224,14 @@ export class AdminAuthController {
   }
 
   public static async refreshToken(req: Request, res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
     try {
-      let rawRefreshToken = req.body?.refreshToken;
-      if (!rawRefreshToken && req.headers.cookie) {
-        const match = req.headers.cookie.match(/kt_admin_refresh_token=([^;]+)/);
-        if (match) rawRefreshToken = decodeURIComponent(match[1]);
+      const cookieToken = getAdminRefreshCookie(req);
+      if (cookieToken && !isTrustedAdminOrigin(req.headers.origin)) {
+        ApiResponse.error(res, 'FORBIDDEN', 'Untrusted request origin.', 403);
+        return;
       }
+      const rawRefreshToken = req.body?.refreshToken || cookieToken;
 
       if (!rawRefreshToken) {
         ApiResponse.error(res, 'INVALID_REFRESH_TOKEN', 'Refresh token is required', 401);
@@ -199,19 +243,9 @@ export class AdminAuthController {
 
       const result = await adminAuthService.refreshToken(rawRefreshToken, ipAddress, userAgent);
 
-      try {
-        res.cookie('kt_admin_refresh_token', result.refreshToken, {
-          httpOnly: true,
-          secure: true,
-          sameSite: 'none',
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-          path: '/api/v1/auth/admin',
-        });
-      } catch {
-        // Non-blocking
-      }
-
-      ApiResponse.success(res, result, 'Token refreshed successfully');
+      res.cookie('kt_admin_refresh_token', result.refreshToken, adminRefreshCookieOptions());
+      const { refreshToken: _refreshToken, ...clientResult } = result;
+      ApiResponse.success(res, clientResult, 'Token refreshed successfully');
     } catch (err: any) {
       ApiResponse.error(
         res,
@@ -223,27 +257,27 @@ export class AdminAuthController {
   }
 
   public static async logout(req: Request, res: Response) {
+    res.setHeader('Cache-Control', 'no-store');
     try {
-      let rawRefreshToken = req.body?.refreshToken;
-      if (!rawRefreshToken && req.headers.cookie) {
-        const match = req.headers.cookie.match(/kt_admin_refresh_token=([^;]+)/);
-        if (match) rawRefreshToken = decodeURIComponent(match[1]);
+      const cookieToken = getAdminRefreshCookie(req);
+      if (cookieToken && !isTrustedAdminOrigin(req.headers.origin)) {
+        res.clearCookie('kt_admin_refresh_token', adminRefreshClearCookieOptions());
+        ApiResponse.error(res, 'FORBIDDEN', 'Untrusted request origin.', 403);
+        return;
       }
+      const rawRefreshToken = req.body?.refreshToken || cookieToken;
       const adminId = req.user?.sub;
       await adminAuthService.logout(rawRefreshToken, adminId);
-      try {
-        res.clearCookie('kt_admin_refresh_token', { path: '/api/v1/auth/admin' });
-      } catch {
-        // Non-blocking
-      }
+      res.clearCookie('kt_admin_refresh_token', adminRefreshClearCookieOptions());
       ApiResponse.success(res, { loggedOut: true }, 'Administrator session terminated successfully');
-    } catch (err: any) {
-      try {
-        res.clearCookie('kt_admin_refresh_token', { path: '/api/v1/auth/admin' });
-      } catch {
-        // Non-blocking
-      }
-      ApiResponse.success(res, { loggedOut: true }, 'Administrator session terminated');
+    } catch {
+      res.clearCookie('kt_admin_refresh_token', adminRefreshClearCookieOptions());
+      ApiResponse.error(
+        res,
+        'SERVICE_UNAVAILABLE',
+        'The administrator session could not be revoked. Please retry.',
+        503
+      );
     }
   }
 }

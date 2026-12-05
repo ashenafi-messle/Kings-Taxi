@@ -312,7 +312,7 @@ describe('AdminDocumentService Unit Tests', () => {
   });
 
   describe('Authentication & RBAC Middleware for Document Verification', () => {
-    it('returns 401 UNAUTHORIZED when Authorization header and token query are missing', () => {
+    it('returns 401 UNAUTHORIZED when Authorization header and token query are missing', async () => {
       const req: any = { headers: {}, query: {} };
       const res: any = {
         status: vi.fn().mockReturnThis(),
@@ -320,7 +320,7 @@ describe('AdminDocumentService Unit Tests', () => {
       };
       const next = vi.fn();
 
-      authenticateToken(req, res, next);
+      await authenticateToken(req, res, next);
 
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(401);
@@ -332,44 +332,48 @@ describe('AdminDocumentService Unit Tests', () => {
       );
     });
 
-    it('authenticates valid Bearer token and attaches decoded admin user', () => {
-      const payload = { sub: 'admin-1', role: 'SUPER_ADMIN', email: 'admin@kingstaxi.com' };
+    it('rejects administrator JWTs without a revocation-linked session', async () => {
+      const payload = { sub: 'admin-1', role: 'SUPER_ADMIN', email: 'admin@example.com' };
       const token = jwt.sign(payload, env.JWT_ACCESS_SECRET);
 
       const req: any = {
         headers: { authorization: `Bearer ${token}` },
         query: {},
       };
-      const res: any = { locals: {} };
+      const res: any = {
+        locals: {},
+        status: vi.fn().mockReturnThis(),
+        json: vi.fn(),
+      };
       const next = vi.fn();
 
-      authenticateToken(req, res, next);
+      await authenticateToken(req, res, next);
 
-      expect(next).toHaveBeenCalled();
-      expect(req.user).toBeDefined();
-      expect(req.user.sub).toBe('admin-1');
-      expect(req.user.role).toBe('SUPER_ADMIN');
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
     });
 
-    it('authenticates token passed via query parameter (?token=...) as fallback for browser streams', () => {
-      const payload = { sub: 'admin-2', role: 'ADMIN', email: 'staff@kingstaxi.com' };
+    it('rejects access tokens supplied in URL query parameters', async () => {
+      const payload = { sub: 'admin-2', role: 'ADMIN', email: 'staff@example.com', sessionId: 'session' };
       const token = jwt.sign(payload, env.JWT_ACCESS_SECRET);
 
       const req: any = {
         headers: {},
         query: { token },
       };
-      const res: any = { locals: {} };
+      const res: any = {
+        status: vi.fn().mockReturnThis(),
+        json: vi.fn(),
+      };
       const next = vi.fn();
 
-      authenticateToken(req, res, next);
+      await authenticateToken(req, res, next);
 
-      expect(next).toHaveBeenCalled();
-      expect(req.user).toBeDefined();
-      expect(req.user.sub).toBe('admin-2');
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
     });
 
-    it('returns 401 TOKEN_EXPIRED when access token has expired', () => {
+    it('returns 401 TOKEN_EXPIRED when access token has expired', async () => {
       const payload = { sub: 'admin-3', role: 'ADMIN' };
       const expiredToken = jwt.sign(payload, env.JWT_ACCESS_SECRET, { expiresIn: -10 });
 
@@ -383,7 +387,7 @@ describe('AdminDocumentService Unit Tests', () => {
       };
       const next = vi.fn();
 
-      authenticateToken(req, res, next);
+      await authenticateToken(req, res, next);
 
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(401);
@@ -408,7 +412,9 @@ describe('AdminDocumentService Unit Tests', () => {
       expect(next1).not.toHaveBeenCalled();
       expect(passengerRes.status).toHaveBeenCalledWith(403);
 
-      const adminReq: any = { user: { sub: 'a-1', role: 'ADMIN' } };
+      const adminReq: any = {
+        user: { sub: 'a-1', role: 'ADMIN', permissions: ['manage_all'] },
+      };
       const adminRes: any = {};
       const next2 = vi.fn();
       guard(adminReq, adminRes, next2);

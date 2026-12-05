@@ -25,6 +25,24 @@ const authRateLimiter = rateLimit({
   },
 });
 
+const adminLoginRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many sign-in attempts. Please try again later.',
+    code: 'RATE_LIMIT_EXCEEDED',
+    data: null,
+    error: {
+      code: 'RATE_LIMIT_EXCEEDED',
+      message: 'Too many sign-in attempts. Please try again later.',
+    },
+  },
+});
+
 // Operational status endpoint
 authRouter.get('/status', (_req, res) => {
   ApiResponse.success(
@@ -66,7 +84,7 @@ authRouter.post('/telegram/verify', authRateLimiter, AuthController.telegramVeri
 authRouter.post('/telegram/webhook', AuthController.handleTelegramWebhook);
 
 // Super Admin Authentication & Password Recovery Endpoints
-authRouter.post('/admin/login', authRateLimiter, AdminAuthController.login);
+authRouter.post('/admin/login', authRateLimiter, adminLoginRateLimiter, AdminAuthController.login);
 authRouter.post('/admin/logout', AdminAuthController.logout);
 authRouter.post('/admin/forgot-password', authRateLimiter, AdminAuthController.forgotPassword);
 authRouter.post('/admin/resend-reset-otp', authRateLimiter, AdminAuthController.resendResetOtp);

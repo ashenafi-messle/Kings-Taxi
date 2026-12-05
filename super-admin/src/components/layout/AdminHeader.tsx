@@ -53,9 +53,9 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
     return name.slice(0, 2).toUpperCase();
   };
 
-  const handleLogout = async () => {
-    AuthService.logout();
-    window.location.href = '/login';
+  const handleLogout = () => {
+    void AuthService.logout();
+    window.location.replace('/login');
   };
 
   return (
@@ -300,7 +300,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
                 <div className="px-2 py-1.5 border-bottom mb-1" style={{ borderColor: '#E8E3D8' }}>
                   <div className="fw-bold text-obsidian small">{currentAdmin?.name || 'Administrator'}</div>
                   <div className="text-muted text-truncate" style={{ fontSize: '0.75rem' }}>
-                    {currentAdmin?.email || 'admin@kingstaxi.et'}
+                    {currentAdmin?.email || ''}
                   </div>
                 </div>
 

@@ -51,13 +51,13 @@ supportRouter.post('/tickets/:id/messages', authenticateToken, (req: Request, re
 // ============================================================================
 
 // HTML Dashboard Portal
-supportRouter.get('/admin/dashboard', (req: Request, res: Response) =>
+supportRouter.get('/admin/dashboard', adminAuth, (req: Request, res: Response) =>
   supportController.renderDashboard(req, res)
 );
-adminSupportRouter.get('/dashboard', (req: Request, res: Response) =>
+adminSupportRouter.get('/dashboard', adminAuth, (req: Request, res: Response) =>
   supportController.renderDashboard(req, res)
 );
-adminSupportRouter.get('/', (req: Request, res: Response) =>
+adminSupportRouter.get('/', adminAuth, (req: Request, res: Response) =>
   supportController.renderDashboard(req, res)
 );
 

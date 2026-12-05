@@ -577,16 +577,16 @@ export function renderAdminSupportDashboardHtml(): string {
   <script>
     let activeTicketId = null;
     let searchTimeout = null;
+    let adminToken = '';
 
     function getAdminToken() {
-      return localStorage.getItem('KT_ADMIN_TOKEN') || '';
+      return adminToken;
     }
 
     function promptTokenModal() {
-      const current = getAdminToken();
-      const token = prompt('Enter Super Admin Bearer JWT Token:', current);
+      const token = prompt('Enter Super Admin Bearer JWT Token:');
       if (token !== null) {
-        localStorage.setItem('KT_ADMIN_TOKEN', token.trim());
+        adminToken = token.trim();
         loadDashboardData();
       }
     }

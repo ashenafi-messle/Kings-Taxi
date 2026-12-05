@@ -155,7 +155,9 @@ function initInMemoryAdmins() {
   }
 }
 
-initInMemoryAdmins();
+if (env.NODE_ENV === 'test') {
+  initInMemoryAdmins();
+}
 
 export const SUPER_ADMIN_PERMISSIONS = [
   'manage_all',
@@ -204,6 +206,10 @@ export class AdminAuthService {
         admin = dbAdmin as AdminUserRecord;
       }
     } catch (err: any) {
+      if (env.NODE_ENV === 'production') {
+        logger.error({ err: err.message }, '[AdminAuthService] Database unavailable during login');
+        throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+      }
       logger.warn({ err: err.message }, '[AdminAuthService] Database offline or error, falling back to in-memory store');
     }
 
@@ -271,23 +277,26 @@ export class AdminAuthService {
       // Non-blocking in fallback mode
     }
 
-    // 5. Generate secure JWT token
+    const sessionId = `fam_adm_${Date.now()}_${crypto.randomBytes(8).toString('hex')}`;
+    const refreshToken = await this.createRefreshToken(
+      admin.id,
+      admin.role,
+      sessionId,
+      params.ipAddress,
+      params.userAgent
+    );
+
+    // Access tokens are bound to a revocable refresh-token family.
     const token = jwt.sign(
       {
         sub: admin.id,
         role: admin.role,
         email: admin.email,
+        sessionId,
+        permissions: SUPER_ADMIN_PERMISSIONS,
       },
       env.JWT_ACCESS_SECRET,
       { expiresIn: (env.ACCESS_TOKEN_EXPIRY || '15m') as any }
-    );
-
-    const refreshToken = await this.createRefreshToken(
-      admin.id,
-      admin.role,
-      undefined,
-      params.ipAddress,
-      params.userAgent
     );
 
     // 6. Record successful audit log
@@ -374,6 +383,11 @@ export class AdminAuthService {
         },
       });
     } catch (err: any) {
+      if (env.NODE_ENV === 'production') {
+        inMemoryAdminRefreshTokens.delete(tokenHash);
+        logger.error({ err: err.message }, '[AdminAuthService] Could not persist administrator session');
+        throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+      }
       if (!isDbConnectionError(err)) {
         logger.warn({ err: err.message }, '[AdminAuthService] Non-fatal DB error saving refresh token');
       }
@@ -539,6 +553,8 @@ export class AdminAuthService {
         sub: admin.id,
         role: admin.role,
         email: admin.email,
+        sessionId: storedToken.familyId,
+        permissions: SUPER_ADMIN_PERMISSIONS,
       },
       env.JWT_ACCESS_SECRET,
       { expiresIn: (env.ACCESS_TOKEN_EXPIRY || '15m') as any }
@@ -593,9 +609,10 @@ export class AdminAuthService {
           data: { isRevoked: true, revokedAt: new Date() },
         });
       } catch (err: any) {
-        if (!isDbConnectionError(err)) {
-          logger.error({ err }, '[AdminAuthService] Error revoking token during logout');
+        if (env.NODE_ENV === 'production') {
+          throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
         }
+        logger.error({ err }, '[AdminAuthService] Error revoking token during logout');
       }
     }
 
@@ -611,13 +628,56 @@ export class AdminAuthService {
           data: { isRevoked: true, revokedAt: new Date() },
         });
       } catch (err: any) {
-        if (!isDbConnectionError(err)) {
-          logger.error({ err }, '[AdminAuthService] Error revoking admin tokens during logout');
+        if (env.NODE_ENV === 'production') {
+          throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
         }
+        logger.error({ err }, '[AdminAuthService] Error revoking admin tokens during logout');
       }
     }
 
     return { loggedOut: true };
+  }
+
+  public async isSessionActive(
+    adminId: string,
+    sessionId: string,
+    expectedRole: UserRoleType
+  ): Promise<boolean> {
+    try {
+      const activeToken = await prisma.refreshToken.findFirst({
+        where: {
+          adminId,
+          familyId: sessionId,
+          userType: expectedRole,
+          isRevoked: false,
+          expiresAt: { gt: new Date() },
+        },
+        include: { admin: true },
+      });
+
+      if (activeToken) {
+        return Boolean(
+          activeToken.admin &&
+            activeToken.admin.accountStatus === AccountStatus.ACTIVE &&
+            activeToken.admin.role === expectedRole
+        );
+      }
+
+    } catch (err) {
+      if (env.NODE_ENV === 'production' || !isDbConnectionError(err)) {
+        throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+      }
+    }
+
+    if (env.NODE_ENV === 'production') return false;
+    return Array.from(inMemoryAdminRefreshTokens.values()).some(
+      (token) =>
+        token.adminId === adminId &&
+        token.familyId === sessionId &&
+        token.userType === expectedRole &&
+        !token.isRevoked &&
+        token.expiresAt > new Date()
+    );
   }
 
   /**
@@ -684,16 +744,31 @@ export class AdminAuthService {
     admin.updatedAt = new Date();
 
     try {
-      await prisma.adminUser.update({
-        where: { id: admin.id },
-        data: {
-          passwordHash: combinedHash,
-          passwordSalt: newSalt,
-          mustChangePassword: false,
-        },
-      });
-    } catch {
-      // Non-blocking in fallback mode
+      await prisma.$transaction([
+        prisma.adminUser.update({
+          where: { id: admin.id },
+          data: {
+            passwordHash: combinedHash,
+            passwordSalt: newSalt,
+            mustChangePassword: false,
+          },
+        }),
+        prisma.refreshToken.updateMany({
+          where: { adminId: admin.id, isRevoked: false },
+          data: { isRevoked: true, revokedAt: new Date() },
+        }),
+      ]);
+    } catch (err) {
+      if (env.NODE_ENV === 'production') {
+        throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+      }
+      if (!isDbConnectionError(err)) throw err;
+    }
+
+    for (const [hash, token] of inMemoryAdminRefreshTokens.entries()) {
+      if (token.adminId === admin.id && !token.isRevoked) {
+        inMemoryAdminRefreshTokens.set(hash, { ...token, isRevoked: true, revokedAt: new Date() });
+      }
     }
 
     inMemoryAdmins.set(admin.email.toLowerCase(), admin);
@@ -1239,8 +1314,11 @@ export class AdminAuthService {
           data: { isRevoked: true },
         }),
       ]);
-    } catch {
-      // Non-blocking in fallback mode
+    } catch (err) {
+      if (env.NODE_ENV === 'production') {
+        throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+      }
+      if (!isDbConnectionError(err)) throw err;
     }
 
     // Update in-memory stores
@@ -1253,6 +1331,11 @@ export class AdminAuthService {
     resetSession.isConsumed = true;
     resetSession.consumedAt = new Date();
     inMemoryResets.delete(cleanEmail);
+    for (const [hash, token] of inMemoryAdminRefreshTokens.entries()) {
+      if (token.adminId === admin.id && !token.isRevoked) {
+        inMemoryAdminRefreshTokens.set(hash, { ...token, isRevoked: true, revokedAt: new Date() });
+      }
+    }
 
     // Record audit log
     await auditService.record({

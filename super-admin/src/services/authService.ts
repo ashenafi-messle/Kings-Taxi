@@ -5,12 +5,16 @@
  * authenticating real administrator accounts stored in the production PostgreSQL database.
  */
 
-import { AdminUser, LoginCredentials, PasswordResetPayload } from '../types';
-import { apiRequest, executeSingleFlightRefresh } from './apiClient';
+import { AdminUser, LoginCredentials } from '../types';
+import {
+  apiRequest,
+  clearInMemoryAccessToken,
+  executeSingleFlightRefresh,
+  getStoredAdminToken,
+  setInMemoryAccessToken,
+} from './apiClient';
 
-const AUTH_STORAGE_KEY = 'kt_super_admin_session';
-const TOKEN_STORAGE_KEY = 'kt_admin_token';
-const REFRESH_TOKEN_STORAGE_KEY = 'kt_admin_refresh_token';
+let currentAdmin: AdminUser | null = null;
 
 export class AuthService {
   /**
@@ -25,7 +29,6 @@ export class AuthService {
     try {
       const apiRes = await apiRequest<{
         token: string;
-        refreshToken?: string;
         user: any;
       }>('/auth/admin/login', {
         method: 'POST',
@@ -52,7 +55,7 @@ export class AuthService {
           createdAt: apiRes.data.user.createdAt || new Date().toISOString(),
         };
 
-        this.saveSession(backendUser, apiRes.data.token, apiRes.data.refreshToken);
+        this.saveSession(backendUser, apiRes.data.token);
         return { success: true, user: backendUser };
       }
 
@@ -310,6 +313,7 @@ export class AuthService {
           lastLoginAt: u.lastLoginAt,
           createdAt: u.createdAt || new Date().toISOString(),
         };
+        currentAdmin = backendUser;
         return { success: true, user: backendUser };
       }
       return { success: false, error: res.error || 'Session invalid or expired' };
@@ -337,64 +341,37 @@ export class AuthService {
     }
   }
 
-  /**
-   * Retrieves active session from browser storage.
-   * Never defaults to simulated admin accounts.
-   */
+  /** Returns the current page's in-memory session; it is intentionally not persisted. */
   static getStoredSession(): { user: AdminUser | null; token: string | null } {
     if (typeof window === 'undefined') {
       return { user: null, token: null };
     }
-
-    try {
-      const userRaw = localStorage.getItem(AUTH_STORAGE_KEY);
-      const token = localStorage.getItem(TOKEN_STORAGE_KEY);
-      if (userRaw && token) {
-        const user = JSON.parse(userRaw);
-        return { user, token };
-      }
-    } catch {
-      // Storage parsing failure
-    }
-
-    return { user: null, token: null };
+    return { user: currentAdmin, token: this.getAccessToken() };
   }
 
-  /**
-   * Persists authenticated administrator session
-   */
-  static saveSession(user: AdminUser, token: string, refreshToken?: string): void {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
-      localStorage.setItem(TOKEN_STORAGE_KEY, token);
-      if (refreshToken) {
-        localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
-      }
-      document.cookie = `kt_admin_logged_in=true; path=/; max-age=86400; SameSite=Lax; Secure`;
-    } catch {
-      // Non-blocking
-    }
+  static saveSession(user: AdminUser, token: string): void {
+    currentAdmin = user;
+    setInMemoryAccessToken(token);
   }
 
-  /**
-   * Terminates active administrator session
-   */
-  static logout(): void {
-    if (typeof window === 'undefined') return;
-    try {
-      const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
-      // Non-blocking notification to backend with refreshToken for database revocation
-      apiRequest('/auth/admin/logout', {
-        method: 'POST',
-        body: JSON.stringify({ refreshToken }),
-      }).catch(() => {});
-      localStorage.removeItem(AUTH_STORAGE_KEY);
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-      localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-      document.cookie = 'kt_admin_logged_in=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    } catch {
-      // Non-blocking
+  static getAccessToken(): string | null {
+    return getStoredAdminToken();
+  }
+
+  static logout(): Promise<boolean> {
+    if (typeof window === 'undefined') {
+      currentAdmin = null;
+      clearInMemoryAccessToken();
+      return Promise.resolve(true);
     }
+
+    const request = apiRequest('/auth/admin/logout', {
+      method: 'POST',
+      skipAuth: true,
+      keepalive: true,
+    });
+    currentAdmin = null;
+    clearInMemoryAccessToken();
+    return request.then((result) => result.success);
   }
 }

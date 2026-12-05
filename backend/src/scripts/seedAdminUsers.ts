@@ -47,24 +47,47 @@ export interface ProvisionAccountSpec {
   phoneNumber?: string;
 }
 
-export const REQUESTED_ADMIN_ACCOUNTS: ProvisionAccountSpec[] = [
-  {
-    fullName: 'Ashura CK (Super Admin)',
-    email: 'ashurack664@gmail.com',
-    initialPassword: '12345678',
-    role: UserRoleType.SUPER_ADMIN,
-    department: 'Central Executive Operations',
-    phoneNumber: '+251 91 100 0001',
-  },
-  {
-    fullName: 'Ambelu Gesese (Super Admin)',
-    email: 'ambelugesese@gmail.com',
-    initialPassword: '12345678',
-    role: UserRoleType.SUPER_ADMIN,
-    department: 'Platform Architecture & Operations',
-    phoneNumber: '+251 91 100 0002',
-  },
-];
+function getRequestedAdminAccounts(): ProvisionAccountSpec[] {
+  const accounts: ProvisionAccountSpec[] = [];
+
+  for (const index of [1, 2]) {
+    const prefix = `SUPER_ADMIN_BOOTSTRAP_${index}`;
+    const fullName = process.env[`${prefix}_FULL_NAME`]?.trim();
+    const email = process.env[`${prefix}_EMAIL`]?.trim();
+    const initialPassword = process.env[`${prefix}_PASSWORD`];
+    const isConfigured = Boolean(fullName || email || initialPassword);
+
+    if (!isConfigured) continue;
+    if (!fullName || !email || !initialPassword) {
+      throw new Error(`${prefix}_FULL_NAME, ${prefix}_EMAIL, and ${prefix}_PASSWORD must all be configured.`);
+    }
+    if (!email.includes('@')) {
+      throw new Error(`${prefix}_EMAIL must be a valid email address.`);
+    }
+    if (initialPassword.length < 12) {
+      throw new Error(`${prefix}_PASSWORD must be at least 12 characters.`);
+    }
+
+    accounts.push({
+      fullName,
+      email,
+      initialPassword,
+      role: UserRoleType.SUPER_ADMIN,
+      department: 'Central Administration',
+    });
+  }
+
+  if (accounts.length === 0) {
+    throw new Error(
+      'Configure at least one SUPER_ADMIN_BOOTSTRAP_<n>_FULL_NAME, _EMAIL, and _PASSWORD set before provisioning.'
+    );
+  }
+  if (new Set(accounts.map((account) => account.email.toLowerCase())).size !== accounts.length) {
+    throw new Error('Bootstrap administrator email addresses must be unique.');
+  }
+
+  return accounts;
+}
 
 export interface ProvisionResult {
   email: string;
@@ -76,8 +99,9 @@ export interface ProvisionResult {
 
 export async function provisionAdminAccounts(): Promise<ProvisionResult[]> {
   const results: ProvisionResult[] = [];
+  const requestedAccounts = getRequestedAdminAccounts();
 
-  for (const account of REQUESTED_ADMIN_ACCOUNTS) {
+  for (const account of requestedAccounts) {
     const normalizedEmail = account.email.trim().toLowerCase();
 
     try {

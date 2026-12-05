@@ -1,5 +1,5 @@
 import { Driver, DriverDocument, DriverFilterParams, PaginatedResult } from '../types';
-import { apiRequest, buildApiUrl, apiFetchBlob, getStoredAdminToken, BlobResult } from './apiClient';
+import { apiRequest, apiFetchBlob, BlobResult } from './apiClient';
 import { mockDrivers } from './mockData';
 
 let fallbackDriversData: Driver[] = [...mockDrivers];
@@ -367,24 +367,6 @@ export class DriverService {
     }
     const d = await this.getDriverById(driverId);
     return d?.documents || [];
-  }
-
-  /**
-   * Build authorized preview URL for an administrator
-   */
-  static getDocumentPreviewUrl(documentId: string): string {
-    const token = getStoredAdminToken() || '';
-    const base = buildApiUrl(`/admin/documents/${documentId}/preview`);
-    return `${base}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-  }
-
-  /**
-   * Build authorized download URL for an administrator
-   */
-  static getDocumentDownloadUrl(documentId: string): string {
-    const token = getStoredAdminToken() || '';
-    const base = buildApiUrl(`/admin/documents/${documentId}/download`);
-    return `${base}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
   }
 
   /**

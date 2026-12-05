@@ -46,6 +46,16 @@ export function getApiBaseUrl(): string {
 export const API_BASE_URL = getApiBaseUrl();
 export const API_PREFIX = '/api/v1';
 
+let inMemoryAccessToken: string | null = null;
+
+export function setInMemoryAccessToken(token: string | null): void {
+  inMemoryAccessToken = token;
+}
+
+export function clearInMemoryAccessToken(): void {
+  inMemoryAccessToken = null;
+}
+
 /**
  * Constructs a fully qualified API URL ensuring the /api/v1 prefix is added exactly once.
  * Even if callers pass '/auth/admin/...', '/api/v1/auth/admin/...', or 'auth/admin/...',
@@ -102,12 +112,6 @@ let refreshPromise: Promise<string | null> | null = null;
 export async function executeSingleFlightRefresh(): Promise<string | null> {
   if (typeof window === 'undefined') return null;
 
-  const refreshToken = localStorage.getItem('kt_admin_refresh_token');
-  if (!refreshToken) {
-    handleSessionExpired();
-    return null;
-  }
-
   try {
     const refreshUrl = buildApiUrl('/auth/admin/refresh');
     const res = await fetch(refreshUrl, {
@@ -117,26 +121,14 @@ export async function executeSingleFlightRefresh(): Promise<string | null> {
         Accept: 'application/json',
       },
       credentials: 'include',
-      body: JSON.stringify({ refreshToken }),
+      cache: 'no-store',
     });
 
     const data = await res.json().catch(() => null);
 
     if (res.ok && data?.success && data?.data?.token) {
       const newAccessToken = data.data.token;
-      localStorage.setItem('kt_admin_token', newAccessToken);
-      if (data.data.refreshToken) {
-        localStorage.setItem('kt_admin_refresh_token', data.data.refreshToken);
-      }
-      if (data.data.user) {
-        try {
-          const existingSession = localStorage.getItem('kt_super_admin_session');
-          const userObj = existingSession ? { ...JSON.parse(existingSession), ...data.data.user } : data.data.user;
-          localStorage.setItem('kt_super_admin_session', JSON.stringify(userObj));
-        } catch {
-          localStorage.setItem('kt_super_admin_session', JSON.stringify(data.data.user));
-        }
-      }
+      setInMemoryAccessToken(newAccessToken);
       return newAccessToken;
     }
 
@@ -144,6 +136,7 @@ export async function executeSingleFlightRefresh(): Promise<string | null> {
     handleSessionExpired();
     return null;
   } catch (err) {
+    handleSessionExpired();
     return null;
   }
 }
@@ -154,17 +147,17 @@ export async function executeSingleFlightRefresh(): Promise<string | null> {
  */
 export function handleSessionExpired(): void {
   if (typeof window === 'undefined') return;
-  try {
-    localStorage.removeItem('kt_admin_token');
-    localStorage.removeItem('kt_admin_refresh_token');
-    localStorage.removeItem('kt_super_admin_session');
-    document.cookie = 'kt_admin_logged_in=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+  clearInMemoryAccessToken();
+  fetch(buildApiUrl('/auth/admin/logout'), {
+    method: 'POST',
+    credentials: 'include',
+    cache: 'no-store',
+    keepalive: true,
+    headers: { Accept: 'application/json' },
+  }).catch(() => undefined);
 
-    if (!window.location.pathname.startsWith('/login')) {
-      window.location.href = '/login?expired=1';
-    }
-  } catch {
-    // Non-blocking
+  if (!window.location.pathname.startsWith('/login')) {
+    window.location.replace('/login?expired=1');
   }
 }
 
@@ -176,7 +169,7 @@ export async function apiRequest<T>(
 
   let token: string | null = null;
   if (!skipAuth && typeof window !== 'undefined') {
-    token = localStorage.getItem('kt_admin_token');
+    token = inMemoryAccessToken;
   }
 
   const url = buildApiUrl(endpoint);
@@ -198,6 +191,7 @@ export async function apiRequest<T>(
     const res = await fetch(url, {
       ...fetchOptions,
       credentials: 'include',
+      cache: 'no-store',
       headers,
       signal: controller.signal,
     });
@@ -312,7 +306,7 @@ export async function apiFetchBlob(
 
   let token: string | null = null;
   if (!skipAuth && typeof window !== 'undefined') {
-    token = localStorage.getItem('kt_admin_token');
+    token = inMemoryAccessToken;
   }
 
   const url = buildApiUrl(endpoint);
@@ -333,6 +327,7 @@ export async function apiFetchBlob(
     const res = await fetch(url, {
       ...fetchOptions,
       credentials: 'include',
+      cache: 'no-store',
       headers,
       signal: controller.signal,
     });
@@ -419,5 +414,5 @@ export async function apiFetchBlob(
 
 export function getStoredAdminToken(): string | null {
   if (typeof window === 'undefined') return null;
-  return localStorage.getItem('kt_admin_token');
+  return inMemoryAccessToken;
 }

@@ -327,7 +327,7 @@ export default function ForgotPasswordPage() {
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       className="form-control ps-5 pe-3 py-2.5 shadow-none text-sm"
-                      placeholder="e.g. ashurack664@gmail.com"
+                      placeholder="name@example.com"
                       style={{
                         backgroundColor: '#FFFDF7',
                         borderColor: '#E8E3D8',
