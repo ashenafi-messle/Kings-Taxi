@@ -1,38 +1,80 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { UserPlus, ArrowLeft, Save, AlertCircle, ShieldCheck } from 'lucide-react';
+import { UserPlus, ArrowLeft, Save, AlertCircle, ShieldCheck, CheckCircle2, MailWarning, RefreshCw } from 'lucide-react';
 import { PageHeader } from '../../../../components/common/PageHeader';
-import { DriverService } from '../../../../services/driverService';
+import { DriverService, SubcityOption } from '../../../../services/driverService';
+import { Driver } from '../../../../types';
 import { DocumentUploadField, DocumentUploadValue } from '../../../../components/common/DocumentUploadField';
 
 export default function NewDriverPage() {
   const router = useRouter();
+  const idempotencyKeyRef = useRef<string>(
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `drv_idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+  );
   const [formData, setFormData] = useState({
     fullName: '',
     phone: '+251 9',
     email: '',
     licenseNumber: '',
     city: 'Gondar',
+    subcityId: '',
     assignedVehiclePlate: '',
   });
+  const [subcities, setSubcities] = useState<SubcityOption[]>([]);
+  const [subcitiesLoading, setSubcitiesLoading] = useState(true);
   const [licenseDoc, setLicenseDoc] = useState<DocumentUploadValue | null>(null);
   const [nationalIdDoc, setNationalIdDoc] = useState<DocumentUploadValue | null>(null);
   const [policeDoc, setPoliceDoc] = useState<DocumentUploadValue | null>(null);
   const [badgeDoc, setBadgeDoc] = useState<DocumentUploadValue | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isRetryingEmail, setIsRetryingEmail] = useState(false);
   const [error, setError] = useState('');
+  const [createdDriver, setCreatedDriver] = useState<Driver | null>(null);
+  const [resultBanner, setResultBanner] = useState<{
+    type: 'success' | 'warning';
+    message: string;
+  } | null>(null);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
+    setFormData((prev) => ({
+      ...prev,
+      [name]: value,
+      ...(name === 'city' ? { subcityId: '' } : {}),
+    }));
   };
+
+  useEffect(() => {
+    let active = true;
+    DriverService.getSubcities()
+      .then((list) => {
+        if (active) setSubcities(list);
+      })
+      .finally(() => {
+        if (active) setSubcitiesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const filteredSubcities = useMemo(() => {
+    const byCity = subcities.filter(
+      (s) => s.city.toLowerCase() === formData.city.toLowerCase()
+    );
+    return byCity.length > 0 ? byCity : subcities;
+  }, [subcities, formData.city]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading || createdDriver) return;
     setError('');
+    setResultBanner(null);
 
     if (!formData.fullName.trim()) {
       setError('Driver full name is required.');
@@ -42,8 +84,17 @@ export default function NewDriverPage() {
       setError('Please provide a valid Ethiopian phone number.');
       return;
     }
+    const trimmedEmail = formData.email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError('A valid driver email address is required for account provisioning and password delivery.');
+      return;
+    }
     if (!formData.licenseNumber.trim()) {
       setError('Driver commercial license number is required.');
+      return;
+    }
+    if (filteredSubcities.length > 0 && !formData.subcityId) {
+      setError('Please select an initial operating subcity (presence zone) for this driver.');
       return;
     }
 
@@ -107,22 +158,64 @@ export default function NewDriverPage() {
         });
       }
 
-      await DriverService.createDriver({
+      const created = await DriverService.createDriver({
         fullName: formData.fullName,
         phone: formData.phone,
-        email: formData.email || undefined,
+        email: formData.email.trim(),
         licenseNumber: formData.licenseNumber,
         city: formData.city,
+        subcityId: formData.subcityId || undefined,
         assignedVehiclePlate: formData.assignedVehiclePlate || undefined,
         verificationStatus: 'PENDING',
+        idempotencyKey: idempotencyKeyRef.current,
         documents: docs,
       });
 
-      router.push('/drivers');
+      setCreatedDriver(created);
+      if (created.provisioning?.emailSent) {
+        setResultBanner({
+          type: 'success',
+          message:
+            'Driver registered successfully. The login password has been generated and the onboarding email has been initiated.',
+        });
+      } else {
+        setResultBanner({
+          type: 'warning',
+          message:
+            'Driver profile and account were successfully created, but the onboarding email could not be sent. You can retry email delivery from the driver profile.',
+        });
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to onboard new driver.');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleRetryEmail = async () => {
+    if (!createdDriver || isRetryingEmail) return;
+    setIsRetryingEmail(true);
+    try {
+      const updated = await DriverService.resendOnboardingEmail(createdDriver.id);
+      setCreatedDriver(updated);
+      if (updated.provisioning?.emailSent) {
+        setResultBanner({
+          type: 'success',
+          message:
+            'A new temporary password has been generated and the onboarding email was sent successfully.',
+        });
+      } else {
+        setResultBanner({
+          type: 'warning',
+          message:
+            updated.provisioning?.error ||
+            'Onboarding email retry failed. Please verify email provider settings and retry from the driver profile.',
+        });
+      }
+    } catch (err: any) {
+      setError(err.message || 'Failed to retry onboarding email.');
+    } finally {
+      setIsRetryingEmail(false);
     }
   };
 
@@ -155,6 +248,52 @@ export default function NewDriverPage() {
             </div>
 
             <div className="card-body p-4">
+              {resultBanner && createdDriver && (
+                <div
+                  className={`alert ${resultBanner.type === 'success' ? 'alert-success' : 'alert-warning'
+                    } d-flex align-items-start gap-2.5 py-3 px-3 mb-4 rounded-3 text-sm`}
+                >
+                  {resultBanner.type === 'success' ? (
+                    <CheckCircle2 size={18} className="flex-shrink-0 mt-0.5 text-success" />
+                  ) : (
+                    <MailWarning size={18} className="flex-shrink-0 mt-0.5 text-warning" />
+                  )}
+                  <div className="flex-grow-1">
+                    <div className="fw-semibold mb-1">
+                      {resultBanner.type === 'success'
+                        ? 'Driver Provisioned & Onboarding Initiated'
+                        : 'Account Provisioned — Email Delivery Failed'}
+                    </div>
+                    <div className="small mb-2">{resultBanner.message}</div>
+                    <div className="d-flex flex-wrap align-items-center gap-2 mt-2">
+                      <Link
+                        href={`/drivers/${createdDriver.id}`}
+                        className="btn btn-sm btn-dark py-1 px-2.5 text-xs"
+                      >
+                        View Driver Profile
+                      </Link>
+                      <Link
+                        href="/drivers"
+                        className="btn btn-sm btn-outline-secondary py-1 px-2.5 text-xs"
+                      >
+                        Back to Drivers List
+                      </Link>
+                      {resultBanner.type === 'warning' && (
+                        <button
+                          type="button"
+                          disabled={isRetryingEmail}
+                          onClick={handleRetryEmail}
+                          className="btn btn-sm btn-gold py-1 px-2.5 text-xs d-inline-flex align-items-center gap-1"
+                        >
+                          <RefreshCw size={12} className={isRetryingEmail ? 'spin' : ''} />
+                          <span>{isRetryingEmail ? 'Retrying...' : 'Retry Onboarding Email'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {error && (
                 <div className="alert alert-danger d-flex align-items-start gap-2.5 py-3 px-3 mb-4 rounded-3 text-sm">
                   <AlertCircle size={18} className="flex-shrink-0 mt-0.5 text-danger" />
@@ -207,9 +346,8 @@ export default function NewDriverPage() {
                       value={formData.phone}
                       onChange={handleChange}
                       placeholder="+251 91 234 5678"
-                      className={`form-control form-control-sm py-2 shadow-none font-monospace ${
-                        error.includes('phone') ? 'is-invalid border-danger' : ''
-                      }`}
+                      className={`form-control form-control-sm py-2 shadow-none font-monospace ${error.includes('phone') ? 'is-invalid border-danger' : ''
+                        }`}
                     />
                     {error.includes('phone') && (
                       <div className="invalid-feedback text-xs d-block mt-1">
@@ -220,17 +358,17 @@ export default function NewDriverPage() {
 
                   <div className="col-12 col-md-6">
                     <label className="form-label text-sm fw-medium text-obsidian mb-1">
-                      Email Address (Optional)
+                      Email Address *
                     </label>
                     <input
                       type="email"
                       name="email"
+                      required
                       value={formData.email}
                       onChange={handleChange}
                       placeholder="driver@example.com"
-                      className={`form-control form-control-sm py-2 shadow-none ${
-                        error.includes('email') ? 'is-invalid border-danger' : ''
-                      }`}
+                      className={`form-control form-control-sm py-2 shadow-none ${error.includes('email') ? 'is-invalid border-danger' : ''
+                        }`}
                     />
                     {error.includes('email') && (
                       <div className="invalid-feedback text-xs d-block mt-1">
@@ -269,6 +407,33 @@ export default function NewDriverPage() {
                       <option value="Bahir Dar">Bahir Dar</option>
                       <option value="Lalibela">Lalibela</option>
                       <option value="Hawassa">Hawassa</option>
+                    </select>
+                  </div>
+
+                  <div className="col-12 col-md-6">
+                    <label className="form-label text-sm fw-medium text-obsidian mb-1">
+                      Initial Operating Subcity (Presence Zone) {filteredSubcities.length > 0 ? '*' : ''}
+                    </label>
+                    <select
+                      name="subcityId"
+                      required={filteredSubcities.length > 0}
+                      disabled={subcitiesLoading}
+                      value={formData.subcityId}
+                      onChange={handleChange}
+                      className="form-select form-select-sm py-2 shadow-none"
+                    >
+                      <option value="">
+                        {subcitiesLoading
+                          ? 'Loading subcities...'
+                          : filteredSubcities.length > 0
+                            ? 'Select initial operating subcity...'
+                            : 'No active subcities configured'}
+                      </option>
+                      {filteredSubcities.map((sub) => (
+                        <option key={sub.id} value={sub.id}>
+                          {sub.name} ({sub.city})
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -349,7 +514,7 @@ export default function NewDriverPage() {
                   </Link>
                   <button
                     type="submit"
-                    disabled={isLoading}
+                    disabled={isLoading || Boolean(createdDriver)}
                     className="btn btn-gold btn-sm px-4 fw-semibold d-flex align-items-center gap-1.5"
                   >
                     {isLoading ? (
@@ -357,7 +522,7 @@ export default function NewDriverPage() {
                     ) : (
                       <Save size={15} />
                     )}
-                    <span>Save Driver Profile</span>
+                    <span>{createdDriver ? 'Driver Saved' : isLoading ? 'Provisioning...' : 'Save Driver Profile'}</span>
                   </button>
                 </div>
               </form>

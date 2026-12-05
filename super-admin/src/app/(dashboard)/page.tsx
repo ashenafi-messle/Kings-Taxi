@@ -38,6 +38,7 @@ import {
 import { formatETB, formatNumber } from '../../utils/formatters';
 
 export default function DashboardPage() {
+  const [preset, setPreset] = useState<'today' | '7d' | '30d' | 'month'>('30d');
   const [kpis, setKpis] = useState<DashboardKPISummary | null>(null);
   const [revenueTrends, setRevenueTrends] = useState<RevenueChartDataPoint[]>([]);
   const [hourlyVolume, setHourlyVolume] = useState<HourlyRideVolume[]>([]);
@@ -45,35 +46,30 @@ export default function DashboardPage() {
   const [recentActivity, setRecentActivity] = useState<RecentActivityItem[]>([]);
   const [systemHealth, setSystemHealth] = useState<SystemServiceHealth[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = async (selectedPreset: 'today' | '7d' | '30d' | 'month' = preset) => {
     setIsLoading(true);
+    setErrorMsg(null);
     try {
-      const [kpiRes, revRes, hourRes, driverDistRes, actRes, healthRes] = await Promise.all([
-        dashboardService.getKPISummary(),
-        dashboardService.getRevenueTrends(),
-        dashboardService.getHourlyVolume(),
-        dashboardService.getDriverStatusDistribution(),
-        dashboardService.getRecentActivity(),
-        dashboardService.getSystemHealth(),
-      ]);
-
-      setKpis(kpiRes);
-      setRevenueTrends(revRes);
-      setHourlyVolume(hourRes);
-      setDriverDistribution(driverDistRes);
-      setRecentActivity(actRes);
-      setSystemHealth(healthRes);
-    } catch (err) {
+      const overview = await dashboardService.getOverview(selectedPreset);
+      setKpis(overview.kpis);
+      setRevenueTrends(overview.trends.revenue);
+      setHourlyVolume(overview.trends.hourlyVolume);
+      setDriverDistribution(overview.driverDistribution);
+      setRecentActivity(overview.recentActivity);
+      setSystemHealth(overview.systemHealth);
+    } catch (err: any) {
       console.error('Failed to load dashboard metrics:', err);
+      setErrorMsg(err?.message || 'Unable to load dashboard metrics');
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchDashboardData();
-  }, []);
+    void fetchDashboardData(preset);
+  }, [preset]);
 
   return (
     <div>
@@ -82,11 +78,31 @@ export default function DashboardPage() {
         title="Executive Operations Dashboard"
         description="Real-time mobility telemetry, lodging occupancy, and tourism operations across Gondar and regional hubs"
         actions={
-          <div className="d-flex align-items-center gap-2">
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            <div className="btn-group btn-group-sm" role="group" aria-label="Dashboard date range">
+              {(
+                [
+                  { id: 'today', label: 'Today' },
+                  { id: '7d', label: '7D' },
+                  { id: '30d', label: '30D' },
+                  { id: 'month', label: 'Month' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`btn btn-sm ${preset === opt.id ? 'btn-gold fw-semibold' : 'btn-outline-secondary'}`}
+                  onClick={() => setPreset(opt.id)}
+                  disabled={isLoading}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               className="btn btn-outline-secondary btn-sm d-flex align-items-center gap-1.5"
-              onClick={fetchDashboardData}
+              onClick={() => void fetchDashboardData(preset)}
               disabled={isLoading}
             >
               <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
@@ -103,6 +119,22 @@ export default function DashboardPage() {
         }
       />
 
+      {errorMsg && (
+        <div
+          className="alert d-flex align-items-center justify-content-between mb-3 py-2 px-3 rounded-3"
+          style={{ backgroundColor: '#FEE2E2', borderColor: '#FCA5A5', color: '#991B1B' }}
+        >
+          <span className="small fw-semibold">{errorMsg}</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-danger"
+            onClick={() => void fetchDashboardData(preset)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* 12 Key Performance Indicator Cards */}
       <div className="row g-3 mb-4">
         {/* Row 1: Mobility & Fleet */}
@@ -112,7 +144,6 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.activeDrivers) : '...'}
             icon={Users}
             accentColor="emerald"
-            trend={{ value: '+14%', isPositive: true, label: 'vs last week' }}
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -129,7 +160,6 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.registeredPassengers) : '...'}
             icon={Users}
             accentColor="gold"
-            trend={{ value: '+22%', isPositive: true, label: 'new this month' }}
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -138,7 +168,7 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.activeLiveRides) : '...'}
             icon={Navigation}
             accentColor="amber"
-            subtext="Simulated GPS Active"
+            subtext="Current TRIP_STARTED rides"
           />
         </div>
 
@@ -149,7 +179,6 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.todayCompletedRides) : '...'}
             icon={CheckCircle2}
             accentColor="emerald"
-            trend={{ value: '+8%', isPositive: true }}
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -158,7 +187,7 @@ export default function DashboardPage() {
             value={kpis ? formatETB(kpis.todayGrossRevenueETB) : '...'}
             icon={DollarSign}
             accentColor="gold"
-            subtext="All channels combined"
+            subtext="Successful payments in period"
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -167,7 +196,7 @@ export default function DashboardPage() {
             value={kpis ? formatETB(kpis.platformCommissionRevenueETB) : '...'}
             icon={TrendingUp}
             accentColor="gold"
-            trend={{ value: '+18.5%', isPositive: true }}
+            subtext="Commission unavailable"
           />
         </div>
         <div className="col-12 col-sm-6 col-xl-3">
@@ -198,7 +227,9 @@ export default function DashboardPage() {
             accentColor="amber"
             subtext={
               kpis
-                ? `${Math.round((kpis.bookedHotelRooms / kpis.totalHotelRooms) * 100)}% Booked`
+                ? kpis.totalHotelRooms > 0
+                  ? `${Math.round((kpis.bookedHotelRooms / kpis.totalHotelRooms) * 100)}% Booked`
+                  : 'No room inventory'
                 : ''
             }
           />
@@ -218,7 +249,6 @@ export default function DashboardPage() {
             value={kpis ? formatNumber(kpis.heritageTourBookings) : '...'}
             icon={Compass}
             accentColor="emerald"
-            trend={{ value: '+35%', isPositive: true, label: 'tourism season' }}
           />
         </div>
       </div>
@@ -246,7 +276,12 @@ export default function DashboardPage() {
             </div>
             <div className="card-body p-0">
               <div className="list-group list-group-flush">
-                {recentActivity.map((act) => (
+                {recentActivity.length === 0 ? (
+                  <div className="p-4 text-center text-muted small">
+                    No recent platform activity recorded yet.
+                  </div>
+                ) : (
+                  recentActivity.map((act) => (
                   <div key={act.id} className="list-group-item p-3 border-light">
                     <div className="d-flex align-items-start justify-content-between gap-3">
                       <div>
@@ -281,7 +316,8 @@ export default function DashboardPage() {
                       )}
                     </div>
                   </div>
-                ))}
+                ))
+                )}
               </div>
             </div>
             <div className="card-footer bg-white border-top border-light p-2.5 text-center">

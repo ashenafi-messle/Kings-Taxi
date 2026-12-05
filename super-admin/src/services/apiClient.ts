@@ -46,6 +46,7 @@ export function getApiBaseUrl(): string {
 export const API_BASE_URL = getApiBaseUrl();
 export const API_PREFIX = '/api/v1';
 
+<<<<<<< HEAD
 let inMemoryAccessToken: string | null = null;
 
 export function setInMemoryAccessToken(token: string | null): void {
@@ -54,6 +55,11 @@ export function setInMemoryAccessToken(token: string | null): void {
 
 export function clearInMemoryAccessToken(): void {
   inMemoryAccessToken = null;
+=======
+export function getAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('kt_admin_token');
+>>>>>>> 09ca238448a7bca4161f9398855eb68133172875
 }
 
 /**

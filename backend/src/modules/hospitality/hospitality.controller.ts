@@ -4,41 +4,59 @@ import { roomService } from './room.service';
 import { transferRateService } from './transferRate.service';
 import { hospitalityBookingService } from './booking.service';
 import { loungeService } from './lounge.service';
+import { inventoryService } from './inventory.service';
+import { subscribeAdminInventoryEvents } from './inventoryEvents';
+import { reservationExpirationWorker } from './expirationWorker';
 import { ApiResponse } from '../../core/response/apiResponse';
 import { logger } from '../../core/logging/logger';
 import { CloudinaryService } from '../../integrations/cloudinary/cloudinary.service';
+import { isDbConnectionError } from '../../core/database/prisma';
 
 function handleHospitalityError(res: Response, err: any, fallbackMessage: string) {
-  const name = String(err?.name || '');
   const msg = String(err?.message || '');
-  const code = String(err?.code || '');
 
-  const isDbDown =
-    name.includes('PrismaClient') ||
-    code.startsWith('P1') ||
-    code === 'ECONNREFUSED' ||
-    code === 'ETIMEDOUT' ||
-    code === 'EADDRNOTAVAIL' ||
-    code === 'EHOSTUNREACH' ||
-    msg.includes("Can't reach database server") ||
-    msg.includes('connection timed out') ||
-    msg.includes('Connection refused') ||
-    msg.includes('connect ECONNREFUSED') ||
-    msg.includes('connect ETIMEDOUT') ||
-    msg.includes('database') ||
-    msg.includes('5433');
-
-  if (isDbDown) {
+  if (isDbConnectionError(err)) {
     ApiResponse.error(
       res,
       'DEPENDENCY_UNAVAILABLE',
-      'PostgreSQL database server at 127.0.0.1:5433 is unreachable. Ensure the SSH tunnel is active: ssh -N -L 5433:172.18.0.7:5432 ambelu@196.188.250.186',
+      'Database service is temporarily unavailable. Please try again shortly.',
       503
     );
     return;
   }
 
   ApiResponse.serverError(res, msg || fallbackMessage);
+}
+
+function handleAdminMutationError(res: Response, err: any, fallbackMessage: string) {
+  if (isDbConnectionError(err)) {
+    handleHospitalityError(res, err, fallbackMessage);
+    return;
+  }
+
+  const msg = String(err?.message || '');
+  const code = String(err?.code || '');
+  if (msg.includes('NOT_FOUND') || code === 'P2025') {
+    ApiResponse.notFound(res, msg.split(': ')[1] || msg || 'Resource not found');
+    return;
+  }
+  if (
+    msg.startsWith('INVALID_') ||
+    msg.includes('REQUIRED') ||
+    msg.includes('must be') ||
+    msg.includes('between') ||
+    code === 'P2002' ||
+    code === 'P2003'
+  ) {
+    ApiResponse.badRequest(res, msg || fallbackMessage);
+    return;
+  }
+  if (err?.name?.includes('PrismaClient')) {
+    ApiResponse.serverError(res, fallbackMessage);
+    return;
+  }
+
+  ApiResponse.badRequest(res, msg || fallbackMessage);
 }
 
 export class HospitalityController {
@@ -95,6 +113,24 @@ export class HospitalityController {
     } catch (err: any) {
       logger.error({ err }, 'Error retrieving hotel details');
       handleHospitalityError(res, err, 'Unable to retrieve hotel details');
+    }
+  }
+
+  /**
+   * GET /api/v1/hotels/:id/rooms
+   */
+  async getHotelRooms(req: Request, res: Response) {
+    try {
+      const hotelIdOrSlug = req.params.id || req.params.hotelId || req.params.slugOrId;
+      const rooms = await roomService.getRoomsByHotel(hotelIdOrSlug, true);
+      ApiResponse.success(res, rooms, 'Hotel room types retrieved successfully');
+    } catch (err: any) {
+      if (err.message?.includes('HOTEL_NOT_FOUND')) {
+        ApiResponse.notFound(res, err.message);
+        return;
+      }
+      logger.error({ err }, 'Error retrieving hotel rooms');
+      handleHospitalityError(res, err, 'Unable to retrieve hotel rooms');
     }
   }
 
@@ -394,13 +430,26 @@ export class HospitalityController {
 
   async adminListHotels(req: Request, res: Response) {
     try {
-      const page = req.query.page ? Number(req.query.page) : 1;
-      const limit = req.query.limit ? Number(req.query.limit) : 20;
+      const rawPage = req.query.page;
+      const rawLimit = req.query.limit;
+
+      const page = rawPage !== undefined ? Number(rawPage) : 1;
+      const limit = rawLimit !== undefined ? Number(rawLimit) : 20;
+
+      if (!Number.isInteger(page) || page < 1) {
+        ApiResponse.badRequest(res, 'Invalid page parameter. Must be a positive integer.');
+        return;
+      }
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+        ApiResponse.badRequest(res, 'Invalid limit parameter. Must be an integer between 1 and 200.');
+        return;
+      }
+
       const result = await hotelService.listAdminHotels(page, limit);
       ApiResponse.success(res, result, 'Admin hotels retrieved successfully');
     } catch (err: any) {
       logger.error({ err }, 'Error in adminListHotels');
-      ApiResponse.serverError(res, 'Unable to list hotels');
+      handleHospitalityError(res, err, 'Unable to list hotels');
     }
   }
 
@@ -408,10 +457,10 @@ export class HospitalityController {
     try {
       const adminId = req.user?.sub;
       const hotel = await hotelService.createHotel(req.body, adminId);
-      ApiResponse.created(res, hotel, 'Hotel created successfully in DRAFT status');
+      ApiResponse.created(res, hotel, 'Hotel created successfully');
     } catch (err: any) {
       logger.error({ err }, 'Error in adminCreateHotel');
-      ApiResponse.badRequest(res, err.message || 'Unable to create hotel');
+      handleAdminMutationError(res, err, 'Unable to create hotel');
     }
   }
 
@@ -424,7 +473,8 @@ export class HospitalityController {
       }
       ApiResponse.success(res, hotel, 'Hotel retrieved successfully');
     } catch (err: any) {
-      ApiResponse.serverError(res, 'Unable to retrieve hotel');
+      logger.error({ err }, 'Error in adminGetHotel');
+      handleHospitalityError(res, err, 'Unable to retrieve hotel');
     }
   }
 
@@ -434,7 +484,8 @@ export class HospitalityController {
       const updated = await hotelService.updateHotel(req.params.id, req.body, adminId);
       ApiResponse.success(res, updated, 'Hotel updated successfully');
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to update hotel');
+      logger.error({ err }, 'Error in adminUpdateHotel');
+      handleAdminMutationError(res, err, 'Unable to update hotel');
     }
   }
 
@@ -445,7 +496,8 @@ export class HospitalityController {
       const verified = await hotelService.verifyHotel(req.params.id, verificationStatus, adminId, reason);
       ApiResponse.success(res, verified, `Hotel verification updated to ${verificationStatus}`);
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to update hotel verification');
+      logger.error({ err }, 'Error in adminVerifyHotel');
+      handleAdminMutationError(res, err, 'Unable to update hotel verification');
     }
   }
 
@@ -454,7 +506,8 @@ export class HospitalityController {
       const deleted = await hotelService.deleteHotel(req.params.id);
       ApiResponse.success(res, deleted, 'Hotel deleted or archived successfully');
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to delete hotel');
+      logger.error({ err }, 'Error in adminDeleteHotel');
+      handleAdminMutationError(res, err, 'Unable to delete hotel');
     }
   }
 
@@ -464,7 +517,8 @@ export class HospitalityController {
       const published = await hotelService.publishHotel(req.params.id, adminId);
       ApiResponse.success(res, published, 'Hotel published successfully to mobile passenger app');
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to publish hotel');
+      logger.error({ err }, 'Error in adminPublishHotel');
+      handleAdminMutationError(res, err, 'Unable to publish hotel');
     }
   }
 
@@ -474,7 +528,24 @@ export class HospitalityController {
       const unpublished = await hotelService.unpublishHotel(req.params.id, adminId);
       ApiResponse.success(res, unpublished, 'Hotel unpublished successfully');
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to unpublish hotel');
+      logger.error({ err }, 'Error in adminUnpublishHotel');
+      handleAdminMutationError(res, err, 'Unable to unpublish hotel');
+    }
+  }
+
+  async adminUploadCoverImage(req: Request, res: Response) {
+    try {
+      const adminId = req.user?.sub;
+      const fileData = req.body.fileData || req.body.coverImageUrl || req.body.imageData;
+      if (!fileData) {
+        ApiResponse.badRequest(res, 'fileData or coverImageUrl is required');
+        return;
+      }
+      const updated = await hotelService.uploadCoverImage(req.params.id, fileData, adminId);
+      ApiResponse.success(res, updated, 'Hotel cover image uploaded successfully to Cloudinary');
+    } catch (err: any) {
+      logger.error({ err }, 'Error uploading hotel cover image');
+      handleAdminMutationError(res, err, 'Unable to upload cover image');
     }
   }
 
@@ -483,7 +554,8 @@ export class HospitalityController {
       const image = await hotelService.addImage(req.params.id, req.body);
       ApiResponse.created(res, image, 'Hotel image added successfully');
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to add image');
+      logger.error({ err }, 'Error in adminAddHotelImage');
+      handleAdminMutationError(res, err, 'Unable to add image');
     }
   }
 
@@ -492,7 +564,8 @@ export class HospitalityController {
       await hotelService.deleteImage(req.params.imageId);
       ApiResponse.success(res, { deleted: true }, 'Hotel image deleted successfully');
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to delete image');
+      logger.error({ err }, 'Error in adminDeleteHotelImage');
+      handleAdminMutationError(res, err, 'Unable to delete image');
     }
   }
 
@@ -501,7 +574,8 @@ export class HospitalityController {
       const room = await roomService.createRoomType(req.params.id, req.body);
       ApiResponse.created(res, room, 'Room type created successfully');
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to create room type');
+      logger.error({ err }, 'Error in adminCreateRoomType');
+      handleAdminMutationError(res, err, 'Unable to create room type');
     }
   }
 
@@ -510,7 +584,8 @@ export class HospitalityController {
       const updated = await roomService.updateRoomType(req.params.roomTypeId, req.body);
       ApiResponse.success(res, updated, 'Room type updated successfully');
     } catch (err: any) {
-      ApiResponse.badRequest(res, err.message || 'Unable to update room type');
+      logger.error({ err }, 'Error in adminUpdateRoomType');
+      handleAdminMutationError(res, err, 'Unable to update room type');
     }
   }
 
@@ -539,6 +614,33 @@ export class HospitalityController {
       ApiResponse.success(res, updated, 'Room gallery images updated successfully');
     } catch (err: any) {
       ApiResponse.badRequest(res, err.message || 'Unable to update room images');
+    }
+  }
+
+  async adminAddRoomImage(req: Request, res: Response) {
+    try {
+      const image = await roomService.addRoomImage(req.params.roomTypeId, req.body);
+      ApiResponse.created(res, image, 'Room image added successfully');
+    } catch (err: any) {
+      ApiResponse.badRequest(res, err.message || 'Unable to add room image');
+    }
+  }
+
+  async adminDeleteRoomImage(req: Request, res: Response) {
+    try {
+      await roomService.deleteRoomImage(req.params.roomTypeId, req.params.imageId);
+      ApiResponse.success(res, { deleted: true }, 'Room image deleted successfully');
+    } catch (err: any) {
+      ApiResponse.badRequest(res, err.message || 'Unable to delete room image');
+    }
+  }
+
+  async adminDeleteRoomType(req: Request, res: Response) {
+    try {
+      await roomService.deleteRoomType(req.params.roomTypeId);
+      ApiResponse.success(res, { deleted: true }, 'Room type and images deleted successfully');
+    } catch (err: any) {
+      ApiResponse.badRequest(res, err.message || 'Unable to delete room type');
     }
   }
 
@@ -706,6 +808,75 @@ export class HospitalityController {
       ApiResponse.success(res, unpublished, 'Lounge unpublished successfully');
     } catch (err: any) {
       ApiResponse.badRequest(res, err.message || 'Unable to unpublish lounge');
+    }
+  }
+
+  adminGetInventoryEvents(req: Request, res: Response) {
+    subscribeAdminInventoryEvents(req, res);
+  }
+
+  async adminGetHotelInventory(req: Request, res: Response) {
+    try {
+      const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
+      const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
+      const summary = await inventoryService.getHotelInventorySummary(req.params.id, startDate, endDate);
+      ApiResponse.success(res, summary, 'Hotel room inventory summary retrieved');
+    } catch (err: any) {
+      if (err.message?.startsWith('HOTEL_NOT_FOUND') || err.message?.startsWith('INVALID_DATE')) {
+        ApiResponse.badRequest(res, err.message);
+        return;
+      }
+      handleHospitalityError(res, err, 'Unable to load hotel inventory summary');
+    }
+  }
+
+  async adminAdjustRoomInventory(req: Request, res: Response) {
+    try {
+      const adminId = req.user?.sub || 'adm_system';
+      const newTotalRooms = Number(req.body.totalInventory ?? req.body.newTotalRooms);
+      const updated = await inventoryService.adjustTotalInventory({
+        hotelId: req.params.id,
+        roomTypeId: req.params.roomTypeId,
+        newTotalRooms,
+        adminId,
+        note: req.body.note,
+      });
+      ApiResponse.success(res, updated, 'Room inventory updated successfully');
+    } catch (err: any) {
+      ApiResponse.badRequest(res, err.message || 'Unable to adjust room inventory');
+    }
+  }
+
+  async adminBlockRoomInventory(req: Request, res: Response) {
+    try {
+      const adminId = req.user?.sub || 'adm_system';
+      const { startDate, endDate, quantity, action, note } = req.body;
+      const result = await inventoryService.setBlockedRooms({
+        hotelId: req.params.id,
+        roomTypeId: req.params.roomTypeId,
+        startDateStr: startDate,
+        endDateStr: endDate,
+        quantity: Number(quantity),
+        action: action === 'UNBLOCK' ? 'UNBLOCK' : 'BLOCK',
+        adminId,
+        note,
+      });
+      ApiResponse.success(
+        res,
+        result,
+        action === 'UNBLOCK' ? 'Rooms unblocked successfully' : 'Rooms blocked successfully'
+      );
+    } catch (err: any) {
+      ApiResponse.badRequest(res, err.message || 'Unable to update blocked room inventory');
+    }
+  }
+
+  async adminExpireInventoryHolds(_req: Request, res: Response) {
+    try {
+      const expiredCount = await reservationExpirationWorker.processExpiredReservations();
+      ApiResponse.success(res, { expiredCount }, 'Expired inventory holds processed');
+    } catch (err: any) {
+      handleHospitalityError(res, err, 'Unable to process expired inventory holds');
     }
   }
 }

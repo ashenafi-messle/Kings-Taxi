@@ -1,5 +1,5 @@
 export type BookingFilterType = 'ALL' | 'RIDE' | 'HOTEL' | 'LOUNGE' | 'HERITAGE';
-export type NormalizedBookingStatus = 'PENDING' | 'CONFIRMED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+export type NormalizedBookingStatus = 'PENDING' | 'CONFIRMED' | 'IN_PROGRESS' | 'COMPLETED' | 'DECLINED' | 'CANCELLED';
 export type UnifiedPaymentStatus = 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILED' | 'REFUNDED';
 
 export interface UnifiedBookingSummaryDetails {
@@ -8,6 +8,7 @@ export interface UnifiedBookingSummaryDetails {
   destinationLocation?: string;
   driverName?: string | null;
   driverPhone?: string | null;
+  driverAvatar?: string | null;
   driverRating?: number | null;
   vehicleModel?: string | null;
   plateNumber?: string | null;
@@ -61,6 +62,8 @@ export interface UnifiedBookingItem {
   paymentStatus: UnifiedPaymentStatus;
   currency: string;
   totalAmount: number;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
   summaryDetails: UnifiedBookingSummaryDetails;
 }
 

@@ -2,9 +2,38 @@ import { Driver, DriverDocument, DriverFilterParams, PaginatedResult } from '../
 import { apiRequest, apiFetchBlob, BlobResult } from './apiClient';
 import { mockDrivers } from './mockData';
 
+export interface SubcityOption {
+  id: string;
+  name: string;
+  slug: string;
+  city: string;
+}
+
 let fallbackDriversData: Driver[] = [...mockDrivers];
 
 export class DriverService {
+  /**
+   * Retrieves active operating subcities for driver zone assignment
+   */
+  static async getSubcities(): Promise<SubcityOption[]> {
+    try {
+      const res = await apiRequest<SubcityOption[]>('/subcities');
+      if (res.success && Array.isArray(res.data)) {
+        return res.data;
+      }
+    } catch (err) {
+      console.warn('[DriverService] Failed to load subcities:', err);
+    }
+    return [];
+  }
+
+  static async getSubcitiesStrict(): Promise<SubcityOption[]> {
+    const res = await apiRequest<SubcityOption[]>('/subcities');
+    if (res.success && Array.isArray(res.data)) {
+      return res.data;
+    }
+    throw new Error(res.error || 'Unable to load operating subcities from backend.');
+  }
   /**
    * Retrieves paginated drivers from the central backend with filtering and search
    */
@@ -141,99 +170,79 @@ export class DriverService {
   }
 
   /**
-   * Registers a new driver in PostgreSQL through the central backend
+   * Registers a new driver in PostgreSQL through the central backend,
+   * provisions their auth account, and triggers onboarding email delivery.
    */
   static async createDriver(payload: Partial<Driver>): Promise<Driver> {
-    try {
-      const res = await apiRequest<Driver>('/admin/drivers', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName: payload.fullName,
-          phone: payload.phone,
-          email: payload.email,
-          city: payload.city,
-          address: payload.address,
-          licenseNumber: payload.licenseNumber,
-          licenseExpiry: payload.licenseExpiry,
-          dateOfBirth: payload.dateOfBirth,
-          gender: payload.gender,
-          emergencyContactName: payload.emergencyContact?.name,
-          emergencyContactPhone: payload.emergencyContact?.phone,
-          emergencyContactRelationship: payload.emergencyContact?.relationship,
-          documents: payload.documents,
-        }),
-      });
-
-      if (res.success && res.data) {
-        fallbackDriversData = [res.data, ...fallbackDriversData];
-        return res.data;
-      }
-      if (res.error) {
-        throw new Error(res.error);
-      }
-    } catch (err) {
-      console.warn('[DriverService] Failed to create driver via API:', err);
-      throw err;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (payload.idempotencyKey) {
+      headers['Idempotency-Key'] = payload.idempotencyKey;
     }
 
-    // Offline fallback
-    const newId = `drv_${Date.now()}`;
-    const newDriver: Driver = {
-      id: newId,
-      driverId: `DRV-${1050 + fallbackDriversData.length}`,
-      fullName: payload.fullName || 'New Driver',
-      email: payload.email || '',
-      phone: payload.phone || '',
-      city: payload.city || 'Gondar',
-      licenseNumber: payload.licenseNumber || 'ETH-PENDING',
-      licenseExpiry: payload.licenseExpiry || '2027-12-31',
-      verificationStatus: payload.verificationStatus || 'PENDING',
-      documents: payload.documents || [],
-      availabilityStatus: 'OFFLINE',
-      rating: 5.0,
-      totalRides: 0,
-      completedRides: 0,
-      cancelledRides: 0,
-      totalEarningsETB: 0,
-      distanceCoveredKm: 0,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
+    const res = await apiRequest<Driver>('/admin/drivers', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        fullName: payload.fullName,
+        phone: payload.phone,
+        email: payload.email,
+        city: payload.city,
+        subcityId: payload.subcityId || undefined,
+        address: payload.address,
+        licenseNumber: payload.licenseNumber,
+        licenseExpiry: payload.licenseExpiry,
+        dateOfBirth: payload.dateOfBirth,
+        gender: payload.gender,
+        emergencyContactName: payload.emergencyContact?.name,
+        emergencyContactPhone: payload.emergencyContact?.phone,
+        emergencyContactRelationship: payload.emergencyContact?.relationship,
+        idempotencyKey: payload.idempotencyKey,
+        documents: payload.documents,
+      }),
+    });
 
-    fallbackDriversData = [newDriver, ...fallbackDriversData];
-    return newDriver;
+    if (res.success && res.data) {
+      fallbackDriversData = [res.data, ...fallbackDriversData.filter((d) => d.id !== res.data!.id)];
+      return res.data;
+    }
+
+    throw new Error(res.error || 'Failed to register driver.');
   }
 
   /**
-   * Updates driver profile
+   * Regenerates a temporary password and resends the onboarding email
+   * for a pending driver account.
    */
-  static async updateDriver(id: string, updates: Partial<Driver>): Promise<Driver | null> {
-    try {
-      const res = await apiRequest<Driver>(`/admin/drivers/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
-      });
+  static async resendOnboardingEmail(id: string): Promise<Driver> {
+    const res = await apiRequest<Driver>(`/admin/drivers/${id}/resend-onboarding`, {
+      method: 'POST',
+    });
 
-      if (res.success && res.data) {
-        const index = fallbackDriversData.findIndex((d) => d.id === id);
-        if (index !== -1) fallbackDriversData[index] = res.data;
-        return res.data;
-      }
-    } catch (err) {
-      console.warn('[DriverService] API error on updateDriver:', err);
+    if (res.success && res.data) {
+      fallbackDriversData = fallbackDriversData.map((d) => (d.id === id ? res.data! : d));
+      return res.data;
     }
 
-    const index = fallbackDriversData.findIndex((d) => d.id === id);
-    if (index === -1) return null;
+    throw new Error(res.error || 'Failed to resend onboarding email.');
+  }
 
-    fallbackDriversData[index] = {
-      ...fallbackDriversData[index],
-      ...updates,
-      updatedAt: new Date().toISOString(),
-    };
-    return fallbackDriversData[index];
+  /**
+   * Updates driver profile (including operating subcity)
+   */
+  static async updateDriver(id: string, updates: Partial<Driver>): Promise<Driver | null> {
+    const res = await apiRequest<Driver>(`/admin/drivers/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    });
+
+    if (res.success && res.data) {
+      const index = fallbackDriversData.findIndex((d) => d.id === id);
+      if (index !== -1) fallbackDriversData[index] = res.data;
+      return res.data;
+    }
+
+    throw new Error(res.error || 'Failed to update driver profile.');
   }
 
   /**
@@ -439,5 +448,74 @@ export class DriverService {
         verificationStatus: d.verificationStatus,
         isCurrentlyAssigned: !!d.assignedVehicleId,
       }));
+  }
+
+  static async getVehicleAssignmentHistory(driverId: string, page = 1, limit = 20): Promise<{
+    items: Array<{
+      id: string;
+      vehicleId: string;
+      driverId: string;
+      isActive: boolean;
+      assignedBy?: string | null;
+      assignedAt: string;
+      unassignedBy?: string | null;
+      unassignedAt?: string | null;
+      notes?: string | null;
+      vehicle?: {
+        id: string;
+        plateNumber: string;
+        make: string;
+        model: string;
+        color?: string;
+        vehicleType: string;
+        status: string;
+      } | null;
+    }>;
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  }> {
+    const res = await apiRequest<any>(`/admin/drivers/${driverId}/vehicle/history?page=${page}&limit=${limit}`);
+    if (res.success && res.data) {
+      return res.data;
+    }
+    return { items: [], total: 0, page, limit, totalPages: 1 };
+  }
+
+  static async assignVehicle(driverId: string, vehicleId: string, notes?: string): Promise<any> {
+    const res = await apiRequest<any>(`/admin/drivers/${driverId}/vehicle/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vehicleId, notes }),
+    });
+    if (!res.success) {
+      throw new Error(res.error || 'Failed to assign vehicle');
+    }
+    return res.data;
+  }
+
+  static async changeVehicle(driverId: string, vehicleId: string, notes?: string): Promise<any> {
+    const res = await apiRequest<any>(`/admin/drivers/${driverId}/vehicle/change`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vehicleId, notes }),
+    });
+    if (!res.success) {
+      throw new Error(res.error || 'Failed to change vehicle');
+    }
+    return res.data;
+  }
+
+  static async unassignVehicle(driverId: string, notes?: string): Promise<any> {
+    const res = await apiRequest<any>(`/admin/drivers/${driverId}/vehicle/unassign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notes }),
+    });
+    if (!res.success) {
+      throw new Error(res.error || 'Failed to unassign vehicle');
+    }
+    return res.data;
   }
 }

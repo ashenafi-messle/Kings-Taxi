@@ -1,21 +1,28 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet';
+import React, { useEffect, useRef } from 'react';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { Ride } from '../../types';
 import { formatETB } from '../../utils/formatters';
 import { StatusBadge } from '../common/StatusBadge';
+import { isValidCoord } from '../../services/tripService';
+import { safelyFlyTo } from '../../utils/coordinates';
+import type { Map as LeafletMap } from 'leaflet';
 
-const createTaxiIcon = (isSelected: boolean) => {
+const createTaxiIcon = (isSelected: boolean, freshness?: string) => {
+  const isStale = freshness === 'STALE' || freshness === 'UNAVAILABLE';
+  const borderColor = isStale ? '#B45309' : isSelected ? '#D99B19' : '#E9B83F';
+  const bgColor = isSelected ? '#E9B83F' : '#FFFDF7';
+
   return L.divIcon({
     className: 'custom-taxi-marker',
     html: `
       <div style="
         width: ${isSelected ? '38px' : '32px'};
         height: ${isSelected ? '38px' : '32px'};
-        background-color: ${isSelected ? '#E9B83F' : '#FFFDF7'};
-        border: 2.5px solid ${isSelected ? '#D99B19' : '#E9B83F'};
+        background-color: ${bgColor};
+        border: 2.5px solid ${borderColor};
         border-radius: 50%;
         display: flex;
         align-items: center;
@@ -44,22 +51,52 @@ const createLocationPin = (type: 'pickup' | 'dropoff') => {
     className: 'custom-pin-marker',
     html: `
       <div style="
-        width: 16px;
-        height: 16px;
+        width: 14px;
+        height: 14px;
         background-color: ${color};
         border: 2px solid #FFFDF7;
         border-radius: 50%;
         box-shadow: 0 2px 8px rgba(37,37,37,0.3);
       "></div>
     `,
-    iconSize: [16, 16],
-    iconAnchor: [8, 8],
+    iconSize: [14, 14],
+    iconAnchor: [7, 7],
   });
 };
+
+function MapFocusController({
+  rides,
+  selectedRideId,
+  focusTrigger,
+}: {
+  rides: Ride[];
+  selectedRideId?: string | null;
+  focusTrigger?: number;
+}) {
+  const map = useMap();
+  const lastFocusedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedRideId) return;
+    const focusKey = `${selectedRideId}:${focusTrigger || 0}`;
+    if (lastFocusedRef.current === focusKey) return;
+
+    const target = rides.find((r) => r.id === selectedRideId);
+    if (!target) return;
+
+    const rawLocation = target.currentDriverLocation;
+    const zoom = Math.max(14, Number.isFinite(map.getZoom()) ? map.getZoom() : 13);
+    const focused = safelyFlyTo(map, target.id, rawLocation, zoom);
+    if (focused) lastFocusedRef.current = focusKey;
+  }, [selectedRideId, focusTrigger, rides, map]);
+
+  return null;
+}
 
 export interface RideLiveMapProps {
   rides: Ride[];
   selectedRideId?: string | null;
+  focusTrigger?: number;
   onSelectRide?: (ride: Ride) => void;
   height?: string;
 }
@@ -67,31 +104,35 @@ export interface RideLiveMapProps {
 export default function RideLiveMapInner({
   rides,
   selectedRideId,
+  focusTrigger = 0,
   onSelectRide,
   height = '640px',
 }: RideLiveMapProps) {
-  // Center on Gondar: [12.6075, 37.4670]
-  const defaultCenter: [number, number] = [12.6075, 37.4670];
-  const [mapCenter, setMapCenter] = useState<[number, number]>(defaultCenter);
-
-  const selectedRide = rides.find((r) => r.id === selectedRideId);
-
-  useEffect(() => {
-    if (selectedRide?.currentDriverLocation) {
-      setMapCenter([
-        selectedRide.currentDriverLocation.latitude,
-        selectedRide.currentDriverLocation.longitude,
-      ]);
-    }
-  }, [selectedRide]);
+  const defaultCenter: [number, number] = [12.6075, 37.467];
 
   return (
     <div
       className="w-100 rounded-3 overflow-hidden shadow-xs border position-relative"
       style={{ height, borderColor: '#E8E3D8', backgroundColor: '#F8F5EB' }}
     >
+      {selectedRideId &&
+        !rides.find((ride) => ride.id === selectedRideId)?.currentDriverLocation &&
+        rides.some((ride) => ride.id === selectedRideId) && (
+          <div
+            className="position-absolute start-50 translate-middle-x px-3 py-2 rounded-3 shadow-sm"
+            style={{
+              top: '12px',
+              zIndex: 1000,
+              backgroundColor: '#FFFDF7',
+              color: '#77736A',
+              border: '1px solid #E8E3D8',
+            }}
+          >
+            Waiting for driver's GPS location.
+          </div>
+        )}
       <MapContainer
-        center={mapCenter}
+        center={defaultCenter}
         zoom={13}
         style={{ height: '100%', width: '100%' }}
         scrollWheelZoom={true}
@@ -101,99 +142,140 @@ export default function RideLiveMapInner({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
-        {rides.map((ride) => {
-          if (!ride.currentDriverLocation) return null;
-          const isSelected = ride.id === selectedRideId;
+        <MapFocusController
+          rides={rides}
+          selectedRideId={selectedRideId}
+          focusTrigger={focusTrigger}
+        />
 
-          const polylinePoints: [number, number][] =
-            ride.recordedRoute && ride.recordedRoute.length > 0
-              ? ride.recordedRoute.map((p) => [p.latitude, p.longitude])
-              : [
-                  [ride.pickupLocation.latitude, ride.pickupLocation.longitude],
-                  [ride.currentDriverLocation.latitude, ride.currentDriverLocation.longitude],
-                  [ride.destinationLocation.latitude, ride.destinationLocation.longitude],
-                ];
+        {rides.map((ride) => {
+          const isSelected = ride.id === selectedRideId;
+          const hasDriverCoord =
+            ride.currentDriverLocation &&
+            isValidCoord(
+              ride.currentDriverLocation.latitude,
+              ride.currentDriverLocation.longitude
+            );
+          const hasPickupCoord = isValidCoord(
+            ride.pickupLocation?.latitude,
+            ride.pickupLocation?.longitude
+          );
+          const hasDestCoord = isValidCoord(
+            ride.destinationLocation?.latitude,
+            ride.destinationLocation?.longitude
+          );
+
+          const validTrailPoints: [number, number][] = Array.isArray(ride.recordedRoute)
+            ? ride.recordedRoute
+                .filter((p) => isValidCoord(p?.latitude, p?.longitude))
+                .slice(-120)
+                .map((p) => [Number(p.latitude), Number(p.longitude)] as [number, number])
+            : [];
 
           return (
             <React.Fragment key={ride.id}>
-              {/* Pickup Marker */}
-              <Marker
-                position={[ride.pickupLocation.latitude, ride.pickupLocation.longitude]}
-                icon={createLocationPin('pickup')}
-              >
-                <Popup>
-                  <div className="p-1" style={{ color: '#252525' }}>
-                    <span className="badge mb-1" style={{ backgroundColor: '#EAF7EE', color: '#15803D' }}>
-                      Pickup Location
-                    </span>
-                    <p className="fw-bold mb-0 text-sm">
-                      {ride.pickupLocation.title || ride.pickupLocation.address}
-                    </p>
-                    <small style={{ color: '#77736A' }}>{ride.passengerName}</small>
-                  </div>
-                </Popup>
-              </Marker>
-
-              {/* Destination Marker */}
-              <Marker
-                position={[ride.destinationLocation.latitude, ride.destinationLocation.longitude]}
-                icon={createLocationPin('dropoff')}
-              >
-                <Popup>
-                  <div className="p-1" style={{ color: '#252525' }}>
-                    <span className="badge mb-1" style={{ backgroundColor: '#FEE8E8', color: '#B91C1C' }}>
-                      Dropoff Destination
-                    </span>
-                    <p className="fw-bold mb-0 text-sm">
-                      {ride.destinationLocation.title || ride.destinationLocation.address}
-                    </p>
-                  </div>
-                </Popup>
-              </Marker>
-
-              {/* Live Taxi Vehicle Marker */}
-              <Marker
-                position={[
-                  ride.currentDriverLocation.latitude,
-                  ride.currentDriverLocation.longitude,
-                ]}
-                icon={createTaxiIcon(isSelected)}
-                eventHandlers={{
-                  click: () => onSelectRide && onSelectRide(ride),
-                }}
-              >
-                <Popup>
-                  <div className="p-2" style={{ minWidth: 210, color: '#252525' }}>
-                    <div className="d-flex align-items-center justify-content-between mb-2">
-                      <span className="fw-bold text-obsidian">{ride.rideReference}</span>
-                      <StatusBadge status={ride.status} size="sm" />
-                    </div>
-                    <div className="mb-1">
-                      <span className="small" style={{ color: '#77736A' }}>Driver: </span>
-                      <span className="fw-semibold text-sm">{ride.driverName}</span>
-                    </div>
-                    <div className="mb-1">
-                      <span className="small" style={{ color: '#77736A' }}>Plate: </span>
-                      <span className="fw-semibold text-sm font-monospace">{ride.vehiclePlate}</span>
-                    </div>
-                    <div className="mb-1">
-                      <span className="small" style={{ color: '#77736A' }}>Speed: </span>
-                      <span className="fw-semibold text-sm">{ride.currentSpeedKmh || 42} km/h</span>
-                    </div>
-                    <div className="border-top pt-2 d-flex justify-content-between" style={{ borderColor: '#E8E3D8' }}>
-                      <span className="small" style={{ color: '#77736A' }}>Est. Fare:</span>
-                      <span className="fw-bold text-gold">
-                        {formatETB(ride.finalFareETB || ride.estimatedFareETB)}
+              {hasPickupCoord && (
+                <Marker
+                  position={[Number(ride.pickupLocation.latitude), Number(ride.pickupLocation.longitude)]}
+                  icon={createLocationPin('pickup')}
+                >
+                  <Popup>
+                    <div className="p-1" style={{ color: '#252525' }}>
+                      <span
+                        className="badge mb-1"
+                        style={{ backgroundColor: '#EAF7EE', color: '#15803D' }}
+                      >
+                        Pickup Location
                       </span>
+                      <p className="fw-bold mb-0 text-sm">
+                        {ride.pickupLocation.title || ride.pickupLocation.address}
+                      </p>
+                      <small style={{ color: '#77736A' }}>{ride.passengerName}</small>
                     </div>
-                  </div>
-                </Popup>
-              </Marker>
+                  </Popup>
+                </Marker>
+              )}
 
-              {/* Active Route Polyline */}
-              {isSelected && (
+              {hasDestCoord && (
+                <Marker
+                  position={[
+                    Number(ride.destinationLocation.latitude),
+                    Number(ride.destinationLocation.longitude),
+                  ]}
+                  icon={createLocationPin('dropoff')}
+                >
+                  <Popup>
+                    <div className="p-1" style={{ color: '#252525' }}>
+                      <span
+                        className="badge mb-1"
+                        style={{ backgroundColor: '#FEE8E8', color: '#B91C1C' }}
+                      >
+                        Dropoff Destination
+                      </span>
+                      <p className="fw-bold mb-0 text-sm">
+                        {ride.destinationLocation.title || ride.destinationLocation.address}
+                      </p>
+                    </div>
+                  </Popup>
+                </Marker>
+              )}
+
+              {hasDriverCoord && ride.currentDriverLocation && (
+                <Marker
+                  position={[
+                    Number(ride.currentDriverLocation.latitude),
+                    Number(ride.currentDriverLocation.longitude),
+                  ]}
+                  icon={createTaxiIcon(isSelected, ride.locationFreshness)}
+                  eventHandlers={{
+                    click: () => onSelectRide && onSelectRide(ride),
+                  }}
+                >
+                  <Popup>
+                    <div className="p-2" style={{ minWidth: 215, color: '#252525' }}>
+                      <div className="d-flex align-items-center justify-content-between mb-2">
+                        <span className="fw-bold text-obsidian">{ride.rideReference}</span>
+                        <StatusBadge status={ride.status} size="sm" />
+                      </div>
+                      <div className="mb-1">
+                        <span className="small" style={{ color: '#77736A' }}>Driver: </span>
+                        <span className="fw-semibold text-sm">{ride.driverName}</span>
+                      </div>
+                      <div className="mb-1">
+                        <span className="small" style={{ color: '#77736A' }}>Plate: </span>
+                        <span className="fw-semibold text-sm font-monospace">
+                          {ride.vehiclePlate}
+                        </span>
+                      </div>
+                      <div className="mb-1">
+                        <span className="small" style={{ color: '#77736A' }}>Speed: </span>
+                        <span className="fw-semibold text-sm">
+                          {ride.currentSpeedKmh ?? 0} km/h
+                        </span>
+                      </div>
+                      <div className="mb-1">
+                        <span className="small" style={{ color: '#77736A' }}>GPS: </span>
+                        <span className="fw-semibold text-sm">
+                          {ride.locationFreshness || 'LIVE'}
+                        </span>
+                      </div>
+                      <div
+                        className="border-top pt-2 d-flex justify-content-between"
+                        style={{ borderColor: '#E8E3D8' }}
+                      >
+                        <span className="small" style={{ color: '#77736A' }}>Est. Fare:</span>
+                        <span className="fw-bold text-gold">
+                          {formatETB(ride.finalFareETB || ride.estimatedFareETB)}
+                        </span>
+                      </div>
+                    </div>
+                  </Popup>
+                </Marker>
+              )}
+
+              {isSelected && validTrailPoints.length >= 2 && (
                 <Polyline
-                  positions={polylinePoints}
+                  positions={validTrailPoints}
                   color="#D99B19"
                   weight={4}
                   opacity={0.9}

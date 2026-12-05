@@ -1,34 +1,57 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, StyleSheet, ActivityIndicator } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuthStore } from '../src/stores';
 import { colors } from '../src/theme/colors';
+import { hasCompletedOnboarding } from '../src/utils/onboardingStorage';
 
 /**
  * Root Application Entrypoint
  *
- * Enforces startup requirement: On fresh launch or restart, the app
- * always initializes sessions and presents the official Kings Taxi
- * landing / welcome page. Existing authentication sessions remain
- * securely preserved in SecureStore without auto-bypassing the landing screen.
+ * Checks both the local device onboarding flag and persisted auth session
+ * before navigating, preventing any login/onboarding flicker.
  */
 export default function IndexScreen() {
   const router = useRouter();
   const { loadInitialAuth, isSessionReady, isAuthenticated, token, user } = useAuthStore();
+  const [onboardingChecked, setOnboardingChecked] = useState(false);
+  const [hasSeenOnboarding, setHasSeenOnboarding] = useState(true);
 
   useEffect(() => {
+    let active = true;
     loadInitialAuth();
+    hasCompletedOnboarding()
+      .then((completed) => {
+        if (active) {
+          setHasSeenOnboarding(completed);
+          setOnboardingChecked(true);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setHasSeenOnboarding(true);
+          setOnboardingChecked(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [loadInitialAuth]);
 
   useEffect(() => {
-    if (isSessionReady) {
-      if (isAuthenticated && token && user) {
-        router.replace('/(tabs)');
-      } else {
-        router.replace('/(auth)/welcome');
-      }
+    if (!isSessionReady || !onboardingChecked) return;
+
+    if (!hasSeenOnboarding) {
+      router.replace('/onboarding');
+      return;
     }
-  }, [isSessionReady, isAuthenticated, token, user, router]);
+
+    if (isAuthenticated && token && user) {
+      router.replace('/(tabs)');
+    } else {
+      router.replace('/(auth)/login');
+    }
+  }, [isSessionReady, onboardingChecked, hasSeenOnboarding, isAuthenticated, token, user, router]);
 
   return (
     <View style={styles.container}>

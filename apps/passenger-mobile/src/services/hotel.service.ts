@@ -12,7 +12,6 @@ import {
   Lounge,
   LoungeReservation,
 } from '../types';
-import { mockHotels } from '../mocks';
 
 async function requestWithAuth<T>(
   endpoint: string,
@@ -22,22 +21,39 @@ async function requestWithAuth<T>(
 }
 
 function mapBackendHotelToMobile(h: any): Hotel {
-  const rooms: HotelRoom[] = (h.roomTypes || []).map((r: any) => ({
-    id: r.id,
-    title: r.name,
-    description: r.description || '',
-    pricePerNight: Number(r.basePricePerNight ?? r.basePriceETB ?? 0),
-    capacityAdults: r.capacityAdults || r.maximumAdults || 2,
-    capacityChildren: r.capacityChildren || r.maximumChildren || 1,
-    bedType: r.bedType || 'King Bed',
-    amenities: r.amenities || ['Free Wi-Fi', 'Room Service'],
-    photos: r.images || [h.coverImage || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800'],
-    availableCount: r.inventoryCount || r.totalInventory || 5,
-  }));
+  const heroImage =
+    h.coverImageUrl ||
+    h.coverImage ||
+    (h.images && h.images[0]?.imageUrl) ||
+    'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800';
+
+  const rooms: HotelRoom[] = (h.roomTypes || []).map((r: any) => {
+    // Only use photos belonging strictly to this room type
+    const roomPhotos = (r.images && Array.isArray(r.images) && r.images.length > 0)
+      ? r.images.map((img: any) => typeof img === 'string' ? img : img.imageUrl)
+      : (r.photos && Array.isArray(r.photos) && r.photos.length > 0)
+      ? r.photos
+      : [];
+
+    return {
+      id: r.id,
+      title: r.name,
+      description: r.description || '',
+      pricePerNight: Number(r.basePricePerNight ?? r.basePriceETB ?? 0),
+      capacityAdults: r.capacityAdults || r.maximumAdults || 2,
+      capacityChildren: r.capacityChildren || r.maximumChildren || 1,
+      bedType: r.bedType || 'King Bed',
+      amenities: r.amenities || ['Free Wi-Fi', 'Room Service'],
+      photos: roomPhotos,
+      availableCount: r.availableInventory ?? r.availableRooms ?? r.totalInventory ?? 5,
+    };
+  });
 
   const amenities = (h.amenities || []).map((a: any) =>
     typeof a === 'string' ? a : a.amenity?.name || a.name || 'Amenity'
   );
+
+  const photos = (h.images || []).map((img: any) => (typeof img === 'string' ? img : img.imageUrl || img));
 
   return {
     id: h.id,
@@ -45,7 +61,7 @@ function mapBackendHotelToMobile(h: any): Hotel {
     slug: h.slug,
     city: h.city || 'Gondar',
     category: (h.category?.toLowerCase() as any) || 'luxury',
-    starRating: h.starRating || 5,
+    starRating: h.starRating || 4,
     reviewScore: Number(h.reviewScore || 4.8),
     reviewCount: h.reviewCount || 120,
     address: h.address || 'Gondar, Ethiopia',
@@ -59,8 +75,8 @@ function mapBackendHotelToMobile(h: any): Hotel {
         longitude: Number(h.longitude || 37.4589),
       },
     },
-    heroImage: h.coverImage || (h.images && h.images[0]?.imageUrl) || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800',
-    photos: (h.images || []).map((img: any) => img.imageUrl || img),
+    heroImage,
+    photos: photos.length > 0 ? photos : [heroImage],
     description: h.description || '',
     amenities: amenities.length > 0 ? amenities : ['Wi-Fi', 'Free Parking', 'Airport Transfer', 'Breakfast Included'],
     policies: {
@@ -70,28 +86,15 @@ function mapBackendHotelToMobile(h: any): Hotel {
     },
     phone: h.contactPhone || h.phone || '+251 58 111 0000',
     email: h.contactEmail || h.email || 'hospitality@kingstaxi.et',
-    startingPricePerNight: Number(h.startingPrice ?? h.startingPriceETB ?? (rooms[0]?.pricePerNight || 3500)),
-    rooms: rooms.length > 0 ? rooms : [
-      {
-        id: `${h.id}-deluxe`,
-        title: 'Deluxe Panorama Room',
-        description: 'Spacious guest room with panoramic valley and city views.',
-        pricePerNight: Number(h.startingPrice ?? h.startingPriceETB ?? 3500),
-        capacityAdults: 2,
-        capacityChildren: 1,
-        bedType: '1 King Bed',
-        amenities: ['Free Wi-Fi', 'Balcony', 'Breakfast', 'Ensuite Bath'],
-        photos: [h.coverImage || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800'],
-        availableCount: 4,
-      },
-    ],
-    transferAvailable: true,
+    startingPricePerNight: Number(h.startingPrice ?? h.startingPriceETB ?? (rooms[0]?.pricePerNight || 0)),
+    rooms,
+    transferAvailable: Boolean(h.airportTransferAvailable),
   };
 }
 
 export class HotelService {
   /**
-   * Search hotels from backend, falling back to mock hotels if backend is offline.
+   * Search hotels from backend.
    */
   static async searchHotels(query?: string, city?: string): Promise<ApiResponse<Hotel[]>> {
     const params = new URLSearchParams();
@@ -106,26 +109,15 @@ export class HotelService {
       ? res.data.hotels
       : null;
 
-    if (res.success && rawList && rawList.length > 0) {
+    if (res.success && rawList !== null) {
       const mapped = rawList.map(mapBackendHotelToMobile);
       return { success: true, data: mapped };
     }
 
-    // Fallback filter over mockHotels
-    let list = [...mockHotels];
-    if (city && city !== 'ALL') {
-      list = list.filter((h) => h.city.toLowerCase() === city.toLowerCase());
-    }
-    if (query) {
-      list = list.filter(
-        (h) =>
-          h.name.toLowerCase().includes(query.toLowerCase()) ||
-          h.city.toLowerCase().includes(query.toLowerCase())
-      );
-    }
     return {
-      success: true,
-      data: list,
+      success: false,
+      data: [],
+      error: res.error || 'Failed to retrieve hotels from server',
     };
   }
 
@@ -140,12 +132,13 @@ export class HotelService {
       ? res.data.hotels
       : null;
 
-    if (res.success && rawList && rawList.length > 0) {
+    if (res.success && rawList !== null) {
       return { success: true, data: rawList.map(mapBackendHotelToMobile) };
     }
     return {
-      success: true,
-      data: mockHotels.slice(0, 3),
+      success: false,
+      data: [],
+      error: res.error || 'Failed to retrieve featured hotels',
     };
   }
 
@@ -161,16 +154,55 @@ export class HotelService {
       };
     }
 
-    const clean = (s: string) => (s || '').toLowerCase().replace(/^(htl_|h_)/, '').replace(/[-_]/g, '');
-    const target = clean(idOrSlug);
-    const fallback =
-      mockHotels.find(
-        (h) => h.id === idOrSlug || (h as any).slug === idOrSlug || clean(h.id) === target
-      ) || null;
     return {
-      success: Boolean(fallback),
-      data: fallback,
+      success: false,
+      data: null,
+      error: res.error || 'Hotel property not found',
     };
+  }
+
+  /**
+   * Retrieve active room types directly for a hotel.
+   */
+  static async getHotelRooms(hotelId: string): Promise<ApiResponse<HotelRoom[]>> {
+    const res = await requestWithAuth<any>(`/hotels/${hotelId}/rooms`);
+    if (res.success && Array.isArray(res.data)) {
+      const rooms: HotelRoom[] = res.data.map((r: any) => ({
+        id: r.id,
+        title: r.name,
+        description: r.description || '',
+        pricePerNight: Number(r.basePricePerNight ?? r.basePriceETB ?? 0),
+        capacityAdults: r.maximumAdults || 2,
+        capacityChildren: r.maximumChildren || 1,
+        bedType: r.bedType || 'King Bed',
+        amenities: r.amenities || ['Free Wi-Fi', 'Room Service'],
+        photos: (r.images && r.images.length > 0)
+          ? r.images.map((img: any) => typeof img === 'string' ? img : img.imageUrl)
+          : (r.photos || []),
+        availableCount: r.availableInventory ?? r.availableRooms ?? r.totalInventory ?? 5,
+      }));
+      return { success: true, data: rooms };
+    }
+    return { success: false, data: [], error: res.error || 'Failed to retrieve room types' };
+  }
+
+  /**
+   * Check real-time date-based room availability for a hotel.
+   */
+  static async checkAvailability(
+    hotelId: string,
+    checkInDate: string,
+    checkOutDate: string,
+    guests = 2,
+    rooms = 1
+  ): Promise<ApiResponse<any>> {
+    const params = new URLSearchParams({
+      checkInDate,
+      checkOutDate,
+      guests: String(guests),
+      rooms: String(rooms),
+    });
+    return requestWithAuth<any>(`/hotels/${hotelId}/availability?${params.toString()}`);
   }
 
   /**
@@ -253,26 +285,32 @@ export class HotelService {
    * Get logged-in passenger's hotel bookings.
    */
   static async getPassengerBookings(): Promise<ApiResponse<HotelReservation[]>> {
-    const res = await requestWithAuth<any[]>('/hotel-bookings');
-    if (res.success && Array.isArray(res.data)) {
-      const mapped: HotelReservation[] = res.data.map((b) => ({
+    const res = await requestWithAuth<any>('/hotel-bookings');
+    const rawList: any[] | null = Array.isArray(res.data)
+      ? res.data
+      : Array.isArray(res.data?.bookings)
+      ? res.data.bookings
+      : null;
+
+    if (res.success && rawList !== null) {
+      const mapped: HotelReservation[] = rawList.map((b) => ({
         id: b.id,
         hotelId: b.hotelId,
-        hotelName: b.hotel?.name || 'Kings Luxury Hotel',
-        hotelCity: b.hotel?.city || 'Gondar',
-        hotelImage: b.hotel?.coverImage || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800',
-        roomId: b.rooms?.[0]?.roomTypeId,
-        roomTitle: b.rooms?.[0]?.roomType?.name || 'Selected Suite',
+        hotelName: b.hotelName || b.hotel?.name || 'Kings Luxury Hotel',
+        hotelCity: b.hotelCity || b.hotel?.city || 'Gondar',
+        hotelImage: b.hotelImage || b.hotel?.coverImage || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800',
+        roomId: b.bookingRooms?.[0]?.roomTypeId || b.rooms?.[0]?.roomTypeId,
+        roomTitle: b.roomName || b.bookingRooms?.[0]?.roomType?.name || b.rooms?.[0]?.roomType?.name || 'Selected Suite',
         checkInDate: typeof b.checkInDate === 'string' ? b.checkInDate.split('T')[0] : '2026-11-12',
         checkOutDate: typeof b.checkOutDate === 'string' ? b.checkOutDate.split('T')[0] : '2026-11-14',
         nightsCount: b.nightsCount || 2,
-        guestsCount: b.guestCount || 2,
-        totalPriceETB: Number(b.totalAmount || 0),
-        status: b.status || 'CONFIRMED',
+        guestsCount: b.guestCount || ((b.adults || 0) + (b.children || 0)) || 2,
+        totalPriceETB: Number(b.grandTotal ?? b.totalAmount ?? 0),
+        status: (b.bookingStatus || b.status || 'PENDING') as HotelReservation['status'],
         reservationCode: b.bookingReference,
         createdAt: b.createdAt || new Date().toISOString(),
-        hasAirportTransfer: Boolean(b.transferBooking),
-        airportTransferStatus: b.transferBooking?.status,
+        hasAirportTransfer: Boolean(b.airportTransfer || b.transferBooking),
+        airportTransferStatus: b.airportTransfer?.transferStatus || b.transferBooking?.status,
         airportTransferVehicle: b.transferBooking?.vehicleCategory,
       }));
       return { success: true, data: mapped };

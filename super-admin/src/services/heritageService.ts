@@ -1,163 +1,245 @@
 import { HeritageSite, HeritageTourBooking, HeritageFilterParams, PaginatedResult } from '../types';
 import { mockHeritageSites, mockHeritageBookings } from './mockData';
-import { apiRequest } from './apiClient';
+import { apiRequest, buildApiUrl } from './apiClient';
 
 let heritageSitesData: HeritageSite[] = [...mockHeritageSites];
 let heritageBookingsData: HeritageTourBooking[] = [...mockHeritageBookings];
 
+function mapBackendSiteToAdmin(s: any): HeritageSite {
+  const destImages = Array.isArray(s.destinationImages)
+    ? s.destinationImages.map((img: any, idx: number) => ({
+        id: img.id,
+        imageUrl: img.imageUrl,
+        publicId: img.publicId,
+        caption: img.caption || `${s.name} Photo ${idx + 1}`,
+        displayOrder: img.displayOrder ?? idx,
+        isPrimary: Boolean(img.isPrimary),
+      }))
+    : [];
+  const gallery =
+    destImages.length > 0
+      ? destImages.map((i: any) => i.imageUrl)
+      : Array.isArray(s.galleryImages)
+      ? s.galleryImages
+      : [];
+  const heroImage =
+    s.coverImageUrl ||
+    destImages.find((i: any) => i.isPrimary)?.imageUrl ||
+    gallery[0] ||
+    'https://images.unsplash.com/photo-1599839575945-a9e5af0c3fa5?w=800&auto=format&fit=crop&q=80';
+
+  return {
+    id: s.id,
+    name: s.name,
+    slug: s.slug,
+    region: s.region || 'Amhara Region',
+    city: s.city || 'Gondar',
+    category: s.destinationType || s.category || 'HISTORICAL_PALACE',
+    categoryLabel: String(s.destinationType || s.category || 'Historical Palace').replace(/_/g, ' '),
+    unescoDesignated: Boolean(s.unescoDesignated),
+    unescoWorldHeritage: Boolean(s.unescoDesignated),
+    unescoYear: s.unescoYear || undefined,
+    shortDescription: s.shortDescription || '',
+    description: s.fullDescription || s.shortDescription || '',
+    historicalOverview: s.historicalInformation || s.fullDescription || '',
+    culturalSignificance: s.culturalInformation || '',
+    latitude: Number(s.latitude ?? 12.6078),
+    longitude: Number(s.longitude ?? 37.4705),
+    address: s.specificLocation || s.city || 'Gondar',
+    visitingHours: s.visitingRules || '08:30 AM - 05:30 PM',
+    recommendedDuration: `${Math.max(1, Math.round((Number(s.estimatedVisitDurationMinutes || 120) / 60) * 10) / 10)} Hours`,
+    entryFeeETB: Number(s.entryFeeETB ?? 0),
+    entranceFeeETB: Number(s.entryFeeETB ?? 0),
+    heroImage,
+    galleryImages: gallery,
+    destinationImages: destImages,
+    tourPackages: s.tourPackages || [],
+    status: s.status || 'PUBLISHED',
+    featured: Boolean(s.featured),
+    createdAt: s.createdAt || new Date().toISOString(),
+    updatedAt: s.updatedAt || new Date().toISOString(),
+  } as HeritageSite;
+}
+
 export class HeritageService {
   static async getHeritageSites(params: HeritageFilterParams = {}): Promise<PaginatedResult<HeritageSite>> {
-    await new Promise((r) => setTimeout(r, 200));
+    const q = new URLSearchParams();
+    if (params.search) q.set('search', params.search);
+    if (params.city && params.city !== 'ALL') q.set('city', params.city);
+    if (params.category && params.category !== 'ALL') q.set('destinationType', params.category);
+    const qs = q.toString();
 
-    let filtered = [...heritageSitesData];
+    const res = await apiRequest<any[]>(qs ? `/admin/heritage/sites?${qs}` : '/admin/heritage/sites');
+    if (!res.success || !Array.isArray(res.data)) {
+      throw new Error(res.error || 'Failed to load heritage destinations from database.');
+    }
 
+    let mapped = res.data.map(mapBackendSiteToAdmin);
     if (params.search) {
-      const q = params.search.toLowerCase().trim();
-      filtered = filtered.filter(
+      const sQuery = params.search.toLowerCase().trim();
+      mapped = mapped.filter(
         (s) =>
-          s.name.toLowerCase().includes(q) ||
-          s.city.toLowerCase().includes(q) ||
-          s.region.toLowerCase().includes(q)
+          s.name.toLowerCase().includes(sQuery) ||
+          s.city.toLowerCase().includes(sQuery) ||
+          s.region.toLowerCase().includes(sQuery)
       );
     }
-
     if (params.city && params.city !== 'ALL') {
-      filtered = filtered.filter((s) => s.city.toLowerCase() === params.city?.toLowerCase());
+      mapped = mapped.filter((s) => s.city.toLowerCase() === params.city?.toLowerCase());
     }
-
     if (params.category && params.category !== 'ALL') {
-      filtered = filtered.filter((s) => s.category === params.category);
+      mapped = mapped.filter((s) => s.category === params.category);
     }
 
     const page = params.page || 1;
-    const limit = params.limit || 10;
-    const total = filtered.length;
+    const limit = params.limit || 100;
+    const total = mapped.length;
     const totalPages = Math.ceil(total / limit) || 1;
     const start = (page - 1) * limit;
-    const items = filtered.slice(start, start + limit);
+    const items = mapped.slice(start, start + limit);
 
     return { items, total, page, limit, totalPages };
   }
 
   static async getHeritageSiteById(id: string): Promise<HeritageSite | null> {
-    await new Promise((r) => setTimeout(r, 150));
-    return heritageSitesData.find((s) => s.id === id || s.slug === id) || null;
+    const res = await apiRequest<any>(`/admin/heritage/sites/${id}`);
+    if (res.success && res.data) {
+      return mapBackendSiteToAdmin(res.data);
+    }
+    if (!res.success && (res.error?.includes('404') || res.error?.toLowerCase().includes('not found'))) {
+      return null;
+    }
+    throw new Error(res.error || 'Failed to load heritage destination details.');
   }
 
-  static async createHeritageSite(payload: Partial<HeritageSite>): Promise<HeritageSite> {
-    await new Promise((r) => setTimeout(r, 300));
-    const newId = `hrt_${Date.now()}`;
-    const slug = (payload.name || 'heritage-site').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  static async createHeritageSite(payload: Partial<HeritageSite> & Record<string, any>): Promise<HeritageSite> {
+    const res = await apiRequest<any>('/admin/heritage/sites', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: payload.name,
+        slug: payload.slug,
+        shortDescription: payload.shortDescription || payload.description,
+        fullDescription: payload.description || payload.historicalOverview || payload.shortDescription,
+        region: payload.region || 'Amhara Region',
+        city: payload.city || 'Gondar',
+        specificLocation: payload.address || payload.specificLocation || `${payload.city || 'Gondar'}, Ethiopia`,
+        latitude: payload.latitude ?? 12.6078,
+        longitude: payload.longitude ?? 37.4705,
+        category: payload.category,
+        destinationType: payload.destinationType,
+        visitingHours: payload.visitingHours,
+        entryFeeETB: Number(payload.entranceFeeETB ?? payload.entryFeeETB ?? 0),
+        unescoDesignated: Boolean(payload.unescoWorldHeritage ?? payload.unescoDesignated),
+        featured: Boolean(payload.featured),
+        status: payload.status || 'PUBLISHED',
+        destinationImages: payload.destinationImages,
+        coverImageUrl: payload.heroImage || payload.coverImageUrl,
+      }),
+    });
 
-    const primaryImage =
-      payload.destinationImages?.find((img) => img.isPrimary)?.imageUrl ||
-      payload.destinationImages?.[0]?.imageUrl ||
-      payload.heroImage ||
-      'https://images.unsplash.com/photo-1599839575945-a9e5af0c3fa5?w=800&auto=format&fit=crop&q=80';
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to persist heritage destination to database.');
+    }
 
-    const newSite: HeritageSite = {
-      id: newId,
-      name: payload.name || 'New Heritage Destination',
-      slug,
-      region: payload.region || 'Amhara Region',
-      city: payload.city || 'Gondar',
-      category: payload.category || 'UNESCO_HERITAGE',
-      categoryLabel: payload.categoryLabel || 'UNESCO World Heritage',
-      unescoDesignated: payload.unescoDesignated ?? true,
-      unescoYear: payload.unescoYear,
-      shortDescription: payload.shortDescription || '',
-      historicalOverview: payload.historicalOverview || '',
-      culturalSignificance: payload.culturalSignificance || '',
-      latitude: payload.latitude || 12.6078,
-      longitude: payload.longitude || 37.4705,
-      address: payload.address || '',
-      visitingHours: payload.visitingHours || '08:30 - 17:30 Daily',
-      recommendedDuration: payload.recommendedDuration || '2 - 3 Hours',
-      entryFeeETB: payload.entryFeeETB || 2000,
-      heroImage: primaryImage,
-      galleryImages: payload.destinationImages?.map((i) => i.imageUrl) || payload.galleryImages || [],
-      destinationImages: payload.destinationImages,
-      tourPackages: payload.tourPackages || [],
-      status: 'ACTIVE',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    heritageSitesData = [newSite, ...heritageSitesData];
-    return newSite;
+    return mapBackendSiteToAdmin(res.data);
   }
 
-  static async updateHeritageSite(id: string, updates: Partial<HeritageSite>): Promise<HeritageSite | null> {
-    await new Promise((r) => setTimeout(r, 250));
-    const index = heritageSitesData.findIndex((s) => s.id === id);
-    if (index === -1) return null;
+  static async updateHeritageSite(id: string, updates: Partial<HeritageSite> & Record<string, any>): Promise<HeritageSite | null> {
+    const res = await apiRequest<any>(`/admin/heritage/sites/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...updates,
+        ...(updates.heroImage ? { coverImageUrl: updates.heroImage } : {}),
+        ...(updates.entranceFeeETB !== undefined ? { entryFeeETB: Number(updates.entranceFeeETB) } : {}),
+        ...(updates.unescoWorldHeritage !== undefined ? { unescoDesignated: Boolean(updates.unescoWorldHeritage) } : {}),
+      }),
+    });
 
-    heritageSitesData[index] = {
-      ...heritageSitesData[index],
-      ...updates,
-      updatedAt: new Date().toISOString(),
-    };
-    return heritageSitesData[index];
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to update heritage destination in database.');
+    }
+
+    return mapBackendSiteToAdmin(res.data);
+  }
+
+  static async publishHeritageSite(id: string): Promise<HeritageSite> {
+    const res = await apiRequest<any>(`/admin/heritage/sites/${id}/publish`, { method: 'POST' });
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to publish heritage destination.');
+    }
+    return mapBackendSiteToAdmin(res.data);
+  }
+
+  static async unpublishHeritageSite(id: string): Promise<HeritageSite> {
+    const res = await apiRequest<any>(`/admin/heritage/sites/${id}/unpublish`, { method: 'POST' });
+    if (!res.success || !res.data) {
+      throw new Error(res.error || 'Failed to unpublish heritage destination.');
+    }
+    return mapBackendSiteToAdmin(res.data);
   }
 
   static async deleteHeritageSite(id: string): Promise<boolean> {
-    await new Promise((r) => setTimeout(r, 200));
-    const initialLen = heritageSitesData.length;
-    heritageSitesData = heritageSitesData.filter((s) => s.id !== id);
-    return heritageSitesData.length < initialLen;
+    const res = await apiRequest<any>(`/admin/heritage/sites/${id}`, { method: 'DELETE' });
+    if (!res.success) {
+      throw new Error(res.error || 'Failed to delete heritage destination.');
+    }
+    return true;
   }
 
   // --- Heritage Tour Bookings ---
 
+  private static mapBackendBookingToAdmin(b: any): HeritageTourBooking {
+    return {
+      id: b.id,
+      bookingReference: b.bookingReference,
+      passengerId: b.passengerId,
+      passengerName: b.passenger?.fullName || 'Passenger',
+      passengerPhone: b.passenger?.phoneNumber || '+251 91 100 0000',
+      passengerEmail: b.passenger?.email || 'passenger@example.et',
+      heritageSiteId: b.bookingSites?.[0]?.siteId || '',
+      heritageSiteName: b.bookingSites?.[0]?.siteNameSnapshot || b.package?.name || 'Heritage Destination',
+      destinationCity: b.bookingSites?.[0]?.site?.city || 'Gondar',
+      packageId: b.packageId,
+      packageName: b.package?.name || b.bookingSites?.[0]?.siteNameSnapshot || 'Custom Heritage Tour',
+      tourDate: typeof b.scheduledDate === 'string' ? b.scheduledDate.split('T')[0] : '',
+      scheduledTime: b.preferredStartTime || '09:00',
+      numberOfVisitors: (b.adults || 1) + (b.children || 0),
+      pickupLocation: b.pickupLocation || 'Gondar',
+      transportIncluded: Boolean(b.assignedVehicleId || b.vehicleOptionId),
+      vehicleCategory: b.assignedVehicle?.vehicleModel || b.vehicleOption?.displayName,
+      totalAmountETB: Number(b.totalAmount || 0),
+      paymentStatus: b.paymentStatus || 'PENDING',
+      bookingStatus: b.bookingStatus || 'PENDING',
+      declineReason: b.declineReason,
+      adminReviewNote: b.adminReviewNote,
+      reviewedAt: b.reviewedAt,
+      createdAt: b.createdAt || new Date().toISOString(),
+      updatedAt: b.updatedAt || new Date().toISOString(),
+    };
+  }
+
   static async getHeritageBookings(searchQuery?: string, status?: string): Promise<HeritageTourBooking[]> {
-    try {
-      const queryParams = new URLSearchParams();
-      if (searchQuery) queryParams.set('search', searchQuery);
-      if (status && status !== 'ALL') queryParams.set('status', status);
+    const queryParams = new URLSearchParams();
+    if (searchQuery) queryParams.set('search', searchQuery);
+    if (status && status !== 'ALL') queryParams.set('status', status);
 
-      const res = await apiRequest<any>(
-        `/heritage/admin/heritage/bookings?${queryParams.toString()}`
-      );
-      if (res.success && res.data?.bookings && res.data.bookings.length > 0) {
-        // Backend mapping
-      }
-    } catch {
-      // offline fallback
+    const res = await apiRequest<any>(`/admin/heritage/bookings?${queryParams.toString()}`);
+    if (res.success && Array.isArray(res.data?.bookings)) {
+      return res.data.bookings.map((b: any) => HeritageService.mapBackendBookingToAdmin(b));
     }
 
-    await new Promise((r) => setTimeout(r, 200));
-    let filtered = [...heritageBookingsData];
-
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase().trim();
-      filtered = filtered.filter(
-        (b) =>
-          b.bookingReference.toLowerCase().includes(q) ||
-          b.passengerName.toLowerCase().includes(q) ||
-          (b.heritageSiteName || b.siteName || '').toLowerCase().includes(q) ||
-          (b.packageName || b.packageTitle || '').toLowerCase().includes(q)
-      );
-    }
-
-    if (status && status !== 'ALL') {
-      filtered = filtered.filter((b) => b.bookingStatus === status);
-    }
-
-    return filtered;
+    throw new Error(res.error || 'Failed to fetch heritage tour bookings from database.');
   }
 
   static async getHeritageBookingById(id: string): Promise<HeritageTourBooking | null> {
-    try {
-      const res = await apiRequest<any>(`/heritage/admin/heritage/bookings/${id}`);
-      if (res.success && res.data) {
-        // Backend mapping
-      }
-    } catch {
-      // fallback
+    const res = await apiRequest<any>(`/admin/heritage/bookings/${id}`);
+    if (res.success && res.data) {
+      return HeritageService.mapBackendBookingToAdmin(res.data);
     }
-
-    await new Promise((r) => setTimeout(r, 150));
-    return heritageBookingsData.find((b) => b.id === id || b.bookingReference === id) || null;
+    if (!res.success && (res.error?.includes('404') || res.error?.toLowerCase().includes('not found'))) {
+      return null;
+    }
+    throw new Error(res.error || 'Failed to fetch heritage booking details.');
   }
 
   /**
@@ -167,47 +249,14 @@ export class HeritageService {
     bookingId: string,
     adminNote?: string
   ): Promise<{ success: boolean; data?: HeritageTourBooking; error?: string }> {
-    try {
-      const res = await apiRequest<any>(`/heritage/admin/heritage/bookings/${bookingId}/accept`, {
-        method: 'POST',
-        body: JSON.stringify({ adminNote }),
-      });
-      if (res.success && res.data) {
-        // Backend mapping
-      }
-    } catch {
-      // fallback
+    const res = await apiRequest<any>(`/admin/heritage/bookings/${bookingId}/accept`, {
+      method: 'POST',
+      body: JSON.stringify({ adminNote }),
+    });
+    if (res.success && res.data) {
+      return { success: true, data: res.data };
     }
-
-    await new Promise((r) => setTimeout(r, 300));
-    const index = heritageBookingsData.findIndex((b) => b.id === bookingId || b.bookingReference === bookingId);
-    if (index === -1) return { success: false, error: 'Tour booking record not found' };
-
-    const booking = heritageBookingsData[index];
-    if (booking.bookingStatus === 'CONFIRMED') {
-      return { success: false, error: 'This tour booking has already been accepted and confirmed.' };
-    }
-
-    const updated: HeritageTourBooking = {
-      ...booking,
-      bookingStatus: 'CONFIRMED',
-      confirmedAt: new Date().toISOString(),
-      reviewedAt: new Date().toISOString(),
-      adminReviewNote: adminNote || 'Tour schedule and visitor capacity confirmed by Super Admin.',
-      statusHistory: [
-        ...(booking.statusHistory || []),
-        {
-          status: 'CONFIRMED',
-          changedAt: new Date().toISOString(),
-          adminName: 'Super Admin',
-          note: adminNote || 'Accepted by Super Admin',
-        },
-      ],
-      updatedAt: new Date().toISOString(),
-    };
-
-    heritageBookingsData[index] = updated;
-    return { success: true, data: updated };
+    return { success: false, error: res.error || 'Failed to accept heritage tour booking.' };
   }
 
   /**
@@ -222,58 +271,81 @@ export class HeritageService {
       return { success: false, error: 'A specific decline reason is required when declining a tour booking request.' };
     }
 
-    try {
-      const res = await apiRequest<any>(`/heritage/admin/heritage/bookings/${bookingId}/decline`, {
-        method: 'POST',
-        body: JSON.stringify({ declineReason, adminNote }),
-      });
-      if (res.success && res.data) {
-        // Backend mapping
-      }
-    } catch {
-      // fallback
+    const res = await apiRequest<any>(`/admin/heritage/bookings/${bookingId}/decline`, {
+      method: 'POST',
+      body: JSON.stringify({ declineReason, adminNote }),
+    });
+    if (res.success && res.data) {
+      return { success: true, data: res.data };
     }
-
-    await new Promise((r) => setTimeout(r, 300));
-    const index = heritageBookingsData.findIndex((b) => b.id === bookingId || b.bookingReference === bookingId);
-    if (index === -1) return { success: false, error: 'Tour booking record not found' };
-
-    const booking = heritageBookingsData[index];
-    const updated: HeritageTourBooking = {
-      ...booking,
-      bookingStatus: 'DECLINED',
-      declineReason: declineReason.trim(),
-      adminReviewNote: adminNote,
-      reviewedAt: new Date().toISOString(),
-      statusHistory: [
-        ...(booking.statusHistory || []),
-        {
-          status: 'DECLINED',
-          changedAt: new Date().toISOString(),
-          adminName: 'Super Admin',
-          note: `Declined: ${declineReason.trim()}`,
-        },
-      ],
-      updatedAt: new Date().toISOString(),
-    };
-
-    heritageBookingsData[index] = updated;
-    return { success: true, data: updated };
+    return { success: false, error: res.error || 'Failed to decline heritage tour booking.' };
   }
 
   static async updateHeritageBookingStatus(
     bookingId: string,
     status: HeritageTourBooking['bookingStatus']
   ): Promise<HeritageTourBooking | null> {
-    await new Promise((r) => setTimeout(r, 200));
-    const index = heritageBookingsData.findIndex((b) => b.id === bookingId);
-    if (index === -1) return null;
+    const res = await apiRequest<any>(`/admin/heritage/bookings/${bookingId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    if (res.success && res.data) {
+      return res.data;
+    }
+    throw new Error(res.error || 'Failed to update heritage booking status.');
+  }
 
-    heritageBookingsData[index] = {
-      ...heritageBookingsData[index],
-      bookingStatus: status,
-      updatedAt: new Date().toISOString(),
+  static async getBookingAuditHistory(idOrRef: string): Promise<any[]> {
+    const res = await apiRequest<any[]>(`/admin/heritage/bookings/${idOrRef}/history`);
+    if (res.success && Array.isArray(res.data)) {
+      return res.data;
+    }
+    return [];
+  }
+
+  static subscribeHeritageEvents(
+    onEvent: (event: any) => void,
+    onConnectionChange?: (connected: boolean) => void
+  ): () => void {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      return () => {};
+    }
+
+    const token =
+      localStorage.getItem('kt_admin_token') ||
+      localStorage.getItem('kt_admin_access_token') ||
+      localStorage.getItem('accessToken') ||
+      '';
+    if (!token) {
+      return () => {};
+    }
+    const qs = new URLSearchParams({ token });
+
+    const url = buildApiUrl(`/admin/heritage/events?${qs.toString()}`);
+    const eventSource = new EventSource(url);
+
+    eventSource.onopen = () => {
+      onConnectionChange?.(true);
     };
-    return heritageBookingsData[index];
+    eventSource.onerror = () => {
+      onConnectionChange?.(false);
+    };
+
+    const handlePayload = (e: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(e.data);
+        onEvent(parsed);
+      } catch {
+        // Ignore keepalive frames
+      }
+    };
+
+    eventSource.addEventListener('heritage_sync', handlePayload);
+    eventSource.onmessage = handlePayload;
+
+    return () => {
+      eventSource.close();
+      onConnectionChange?.(false);
+    };
   }
 }

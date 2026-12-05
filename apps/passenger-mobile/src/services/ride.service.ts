@@ -79,6 +79,15 @@ export const GONDAR_LOCATIONS: AddressLocation[] = [
   },
 ];
 
+const PREVIEW_ROUTE_CACHE_TTL_MS = 5 * 60 * 1000;
+const previewRouteCache = new Map<string, { response: ApiResponse<any>; cachedAtMs: number }>();
+const inFlightPreviewRoutes = new Map<string, Promise<ApiResponse<any>>>();
+
+export function clearPreviewRouteCache(): void {
+  previewRouteCache.clear();
+  inFlightPreviewRoutes.clear();
+}
+
 async function requestWithAuth<T>(
   endpoint: string,
   options: RequestInit = {}
@@ -243,76 +252,103 @@ export class RideService {
     return { success: true, data: vehicles };
   }
 
+  static mapBackendRideRequest(b: any, fallbackSubcityName?: string): RideBooking {
+    const rawStatus = String(b?.bookingStatus || b?.status || 'REQUESTED').toUpperCase();
+    let status: RideBooking['status'] = 'WAITING_FOR_DRIVER';
+    if (rawStatus === 'DRIVER_ASSIGNED' || rawStatus === 'ACCEPTED') status = 'DRIVER_APPROVED';
+    else if (rawStatus === 'DRIVER_ARRIVING') status = 'DRIVER_ARRIVING';
+    else if (rawStatus === 'DRIVER_ARRIVED') status = 'DRIVER_ARRIVED';
+    else if (rawStatus === 'REJECTED') status = 'REJECTED';
+    else if (rawStatus === 'EXPIRED') status = 'EXPIRED';
+    else if (rawStatus === 'CANCELLED') status = 'CANCELLED';
+    else if (rawStatus === 'TRIP_STARTED' || rawStatus === 'IN_PROGRESS' || rawStatus === 'IN_TRANSIT') status = 'TRIP_STARTED';
+    else if (rawStatus === 'TRIP_COMPLETED' || rawStatus === 'COMPLETED') status = 'TRIP_COMPLETED';
+
+    const subcityName = b?.subcity?.name || b?.subcityName || fallbackSubcityName || 'Gondar';
+    const lat = Number(b?.pickupLatitude ?? b?.subcity?.centerLatitude ?? 12.6074);
+    const lon = Number(b?.pickupLongitude ?? b?.subcity?.centerLongitude ?? 37.4589);
+    const destLat = b?.destinationLatitude != null ? Number(b.destinationLatitude) : lat + 0.005;
+    const destLon = b?.destinationLongitude != null ? Number(b.destinationLongitude) : lon + 0.005;
+
+    const rawDriver = b?.driver;
+    const rawVehicle = rawDriver?.vehicle || b?.vehicle;
+    const hasDriver = Boolean(rawDriver || b?.driverId || b?.driverName);
+
+    return {
+      id: b.id,
+      bookingReference: b.bookingReference,
+      status,
+      subcityId: b.subcityId || b.subcity?.id,
+      subcityName,
+      passengerContactPhone: b.passengerContactPhone,
+      additionalInstructions: b.additionalInstructions,
+      pickup: {
+        id: 'pickup_subcity_loc',
+        title: b.pickupLocation || `${subcityName} Subcity, Gondar`,
+        address: b.pickupLocation || `${subcityName} Passenger Pickup Point`,
+        coordinates: { latitude: lat, longitude: lon },
+        city: 'Gondar',
+      },
+      destination: {
+        id: 'dest_ondemand_loc',
+        title: b.destinationLocation || 'On-Demand Journey in Gondar',
+        address: b.destinationLocation || 'Destination to be finalized during trip',
+        coordinates: { latitude: destLat, longitude: destLon },
+        city: 'Gondar',
+      },
+      driver: hasDriver
+        ? {
+          id: rawDriver?.id || b?.driverId || '',
+          name: rawDriver?.fullName || b?.driverName || 'Kings Taxi Driver',
+          phone: '',
+          rating: Number(rawDriver?.rating ?? b?.driverRating ?? 5.0),
+          totalTrips: Number(rawDriver?.totalTrips ?? 0),
+          photoUrl: rawDriver?.profileImage || b?.driverAvatar || '',
+          vehicleMake: rawVehicle?.make || rawVehicle?.vehicleModel?.split(' ')[0] || rawVehicle?.model?.split(' ')[0] || 'Toyota',
+          vehicleModel: rawVehicle?.vehicleModel || rawVehicle?.model || 'Corolla',
+          vehiclePlate: rawVehicle?.plateNumber || '3-A00000',
+          vehicleColor: rawVehicle?.vehicleColor || rawVehicle?.color || 'Silver',
+        }
+        : undefined,
+      distanceKm: 0,
+      estimatedDurationMins: 0,
+      createdAt: b.createdAt || new Date().toISOString(),
+      startedAt: b.startedAt || undefined,
+      completedAt: b.completedAt || undefined,
+      expiresAt: b.expiresAt || undefined,
+      rejectedAt: b.rejectedAt || undefined,
+      rejectionReason: b.rejectionReason || undefined,
+      cancellationReason: b.cancellationReason || undefined,
+    };
+  }
+
   /**
-   * Request an on-demand ride without requiring pickup or destination input.
-   * Uses verified passenger phone, selected subcity, and optional pickup instructions.
+   * Request an on-demand ride targeting a selected available driver in the chosen subcity.
    */
   static async requestOnDemandRide(params: CreateOnDemandRideParams): Promise<ApiResponse<RideBooking>> {
-    const lat = params.approximateLatitude || 12.6074;
-    const lon = params.approximateLongitude || 37.4589;
     const subcityName = params.subcityName || 'Gondar';
+    const driverId = params.preferredDriverId;
 
-    if (API_CONFIG.isMockAuth) {
-      const mockBooking: RideBooking = {
-        id: `ride_ondemand_${Date.now()}`,
-        bookingReference: `KT-${Date.now().toString(36).toUpperCase()}-REQ`,
-        status: 'WAITING_FOR_DRIVER',
-        subcityId: params.subcityId,
-        subcityName,
-        passengerContactPhone: params.passengerContactPhone,
-        additionalInstructions: params.additionalInstructions,
-        pickup: {
-          id: 'pickup_subcity_loc',
-          title: `${subcityName} Subcity, Gondar`,
-          address: `${subcityName} Passenger Pickup Point`,
-          coordinates: { latitude: lat, longitude: lon },
-          city: 'Gondar',
-        },
-        destination: {
-          id: 'dest_ondemand_loc',
-          title: 'On-Demand Journey in Gondar',
-          address: 'Destination to be finalized during trip',
-          coordinates: { latitude: lat + 0.005, longitude: lon + 0.005 },
-          city: 'Gondar',
-        },
-        vehicleCategory: 'economy',
-        distanceKm: 0,
-        estimatedDurationMins: 0,
-        createdAt: new Date().toISOString(),
-      };
-      return { success: true, data: mockBooking };
-    }
-
-    // Direct driver resolution if preferred, else discover first available driver in subcity
-    let driverId = params.preferredDriverId;
     if (!driverId) {
-      const driversRes = await this.getAvailableDrivers(params.subcityId);
-      if (driversRes.success && driversRes.data && driversRes.data.length > 0) {
-        driverId = driversRes.data[0].id;
-      }
+      return {
+        success: false,
+        data: null as any,
+        error: 'Please select an available driver in this subcity.',
+      };
     }
 
-    // Call backend booking endpoint
-    const backendPayload: CreateBookingParams = {
-      driverId: driverId || '00000000-0000-0000-0000-000000000000',
-      subcityId: params.subcityId,
-      pickupLocation: `${subcityName} Subcity, Gondar`,
-      pickupLatitude: lat,
-      pickupLongitude: lon,
-      destinationLocation: 'On-Demand Journey in Gondar',
-      destinationLatitude: lat + 0.005,
-      destinationLongitude: lon + 0.005,
-      passengerContactPhone: params.passengerContactPhone,
-      additionalInstructions: params.additionalInstructions,
-      vehicleCategory: 'economy',
-    };
-
-    const res = await requestWithAuth<any>('/passengers/rides', {
+    const res = await requestWithAuth<any>('/rides/requests', {
       method: 'POST',
-      body: JSON.stringify(backendPayload),
+      body: JSON.stringify({
+        driverId,
+        subcityId: params.subcityId,
+        contactPhone: params.passengerContactPhone,
+        pickupLocation: `${subcityName} Subcity, Gondar`,
+        additionalInstructions: params.additionalInstructions?.trim() || undefined,
+      }),
     });
 
-    if (!res.success) {
+    if (!res.success || !res.data) {
       return {
         success: false,
         data: null as any,
@@ -320,35 +356,110 @@ export class RideService {
       };
     }
 
-    const b = res.data;
-    const formatted: RideBooking = {
-      id: b.id,
-      bookingReference: b.bookingReference,
-      status: 'WAITING_FOR_DRIVER',
-      subcityId: params.subcityId,
-      subcityName,
-      passengerContactPhone: params.passengerContactPhone,
-      additionalInstructions: params.additionalInstructions,
-      pickup: {
-        id: 'pickup_subcity_loc',
-        title: `${subcityName} Subcity, Gondar`,
-        address: `${subcityName} Passenger Pickup Point`,
-        coordinates: { latitude: lat, longitude: lon },
-        city: 'Gondar',
-      },
-      destination: {
-        id: 'dest_ondemand_loc',
-        title: 'On-Demand Journey in Gondar',
-        address: 'Destination to be finalized during trip',
-        coordinates: { latitude: lat + 0.005, longitude: lon + 0.005 },
-        city: 'Gondar',
-      },
-      distanceKm: 0,
-      estimatedDurationMins: 0,
-      createdAt: b.createdAt || new Date().toISOString(),
+    return {
+      success: true,
+      data: this.mapBackendRideRequest(res.data, subcityName),
     };
+  }
 
-    return { success: true, data: formatted };
+  static async getPassengerCurrentRequest(): Promise<ApiResponse<RideBooking | null>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    const res = await requestWithAuth<any>('/rides/requests/passenger/current');
+    if (!res.success) {
+      return { success: false, data: null, error: res.error };
+    }
+    return {
+      success: true,
+      data: res.data ? this.mapBackendRideRequest(res.data) : null,
+    };
+  }
+
+  static async getPassengerRequestById(requestId: string): Promise<ApiResponse<RideBooking | null>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    const res = await requestWithAuth<any>(`/rides/requests/${requestId}`);
+    if (!res.success) {
+      return { success: false, data: null, error: res.error };
+    }
+    return {
+      success: true,
+      data: res.data ? this.mapBackendRideRequest(res.data) : null,
+    };
+  }
+
+  static async getTripTracking(rideId: string): Promise<ApiResponse<any>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    return requestWithAuth<any>(`/trips/${rideId}/tracking`);
+  }
+
+  static async getTripReceipt(rideId: string): Promise<ApiResponse<any>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    return requestWithAuth<any>(`/trips/${rideId}/receipt`);
+  }
+
+  static async getTripRoute(rideId: string): Promise<ApiResponse<any>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    return requestWithAuth<any>(`/trips/${rideId}/route`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  static async calculatePreviewRoute(params: {
+    startLatitude: number;
+    startLongitude: number;
+    endLatitude: number;
+    endLongitude: number;
+    vehicleType?: string;
+  }): Promise<ApiResponse<any>> {
+    if (API_CONFIG.isMockAuth) {
+      return { success: true, data: null };
+    }
+    const token = useAuthStore.getState().token;
+    if (!token) {
+      return { success: false, data: null, error: 'Authentication required to calculate route.' };
+    }
+
+    const cacheKey = `${params.startLatitude.toFixed(4)},${params.startLongitude.toFixed(4)}->${params.endLatitude.toFixed(4)},${params.endLongitude.toFixed(4)}:${params.vehicleType || 'STANDARD_SEDAN'}`;
+    const cached = previewRouteCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAtMs < PREVIEW_ROUTE_CACHE_TTL_MS) {
+      return cached.response;
+    }
+
+    const existing = inFlightPreviewRoutes.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
+    const reqPromise = requestWithAuth<any>('/trips/route/calculate', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })
+      .then((res) => {
+        if (res.success && res.data) {
+          previewRouteCache.set(cacheKey, { response: res, cachedAtMs: Date.now() });
+          if (previewRouteCache.size > 50) {
+            const firstKey = previewRouteCache.keys().next().value;
+            if (firstKey) previewRouteCache.delete(firstKey);
+          }
+        }
+        return res;
+      })
+      .finally(() => {
+        inFlightPreviewRoutes.delete(cacheKey);
+      });
+
+    inFlightPreviewRoutes.set(cacheKey, reqPromise);
+    return reqPromise;
   }
 
   /**
@@ -431,7 +542,7 @@ export class RideService {
    * Cancel ride
    */
   static async cancelRide(rideId: string, reason?: string): Promise<ApiResponse<any>> {
-    return requestWithAuth<any>(`/passengers/rides/${rideId}/cancel`, {
+    return requestWithAuth<any>(`/rides/requests/${rideId}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     });

@@ -1,31 +1,15 @@
-import { prisma } from '../../core/database/prisma';
+import { prisma, isDbConnectionError } from '../../core/database/prisma';
 import { logger } from '../../core/logging/logger';
 import { HotelStatus, HotelCategory, HotelPublicationStatus, HotelVerificationStatus } from '@prisma/client';
 import { CreateHotelDto, UpdateHotelDto, CreateHotelImageDto } from './hospitality.types';
-import { validateAndUploadDocument } from '../../utils/documentStorage';
+import { HospitalityImageService } from './hospitalityImage.service';
+import { inventoryService } from './inventory.service';
 
-export function isDbConnectionError(err: any): boolean {
-  if (!err) return false;
-  const name = String(err.name || '');
-  const msg = String(err.message || '');
-  const code = String(err.code || '');
-
-  return (
-    name.includes('PrismaClient') ||
-    code.startsWith('P1') ||
-    code === 'ECONNREFUSED' ||
-    code === 'ETIMEDOUT' ||
-    code === 'EADDRNOTAVAIL' ||
-    code === 'EHOSTUNREACH' ||
-    msg.includes("Can't reach database server") ||
-    msg.includes('connection timed out') ||
-    msg.includes('Connection refused') ||
-    msg.includes('connect ECONNREFUSED') ||
-    msg.includes('connect ETIMEDOUT') ||
-    msg.includes('database') ||
-    msg.includes('5433')
-  );
+function isUuid(val?: string | null): boolean {
+  return !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
 }
+
+export { isDbConnectionError };
 
 export const BUILTIN_GONDAR_HOTELS: any[] = [
   {
@@ -480,59 +464,98 @@ export class HotelService {
    */
   async createHotel(dto: CreateHotelDto, adminId?: string) {
     const slug = dto.slug || this.generateSlug(dto.name);
+    let finalCoverPublicId: string | null = dto.coverImagePublicId || null;
 
-    // Verify slug uniqueness
-    const existing = await prisma.hotel.findUnique({ where: { slug } });
-    const finalSlug = existing ? `${slug}-${Date.now().toString(36)}` : slug;
+    try {
+      // Verify slug uniqueness
+      const existing = await prisma.hotel.findUnique({ where: { slug } });
+      const finalSlug = existing ? `${slug}-${Date.now().toString(36)}` : slug;
 
-    return prisma.$transaction(async (tx) => {
-      const hotel = await tx.hotel.create({
-        data: {
-          partnerId: dto.partnerId || null,
-          category: dto.category || HotelCategory.BOUTIQUE_HERITAGE,
-          coverImageUrl: dto.coverImageUrl || null,
-          name: dto.name,
-          slug: finalSlug,
-          description: dto.description,
-          shortDescription: dto.shortDescription,
-          address: dto.address,
-          city: dto.city || 'Gondar',
-          subCity: dto.subCity,
-          latitude: dto.latitude,
-          longitude: dto.longitude,
-          contactPhone: dto.contactPhone,
-          contactEmail: dto.contactEmail,
-          website: dto.website,
-          starRating: dto.starRating || 4,
-          checkInTime: dto.checkInTime || '14:00',
-          checkOutTime: dto.checkOutTime || '11:00',
-          timezone: dto.timezone || 'Africa/Addis_Ababa',
-          status: HotelStatus.DRAFT,
-          verificationStatus: HotelVerificationStatus.PENDING,
-          publicationStatus: HotelPublicationStatus.DRAFT,
-          featured: dto.featured ?? false,
-          createdByAdminId: adminId,
-        },
-      });
+      // Process cover image upload to Cloudinary if provided as Data URI or Base64
+      let finalCoverUrl = dto.coverImageUrl || null;
+      const rawCover = dto.coverImageData || dto.coverImageUrl;
 
-      // Link amenities if provided
-      if (dto.amenitySlugs && dto.amenitySlugs.length > 0) {
-        const amenities = await tx.hotelAmenity.findMany({
-          where: { slug: { in: dto.amenitySlugs } },
-        });
-
-        for (const amenity of amenities) {
-          await tx.hotelAmenityRelation.create({
-            data: {
-              hotelId: hotel.id,
-              amenityId: amenity.id,
-            },
+      if (rawCover && (rawCover.startsWith('data:') || rawCover.length > 500)) {
+        try {
+          const uploadRes = await HospitalityImageService.processImage(rawCover, {
+            folder: `kings-taxi/hotels/hotel-${finalSlug}/cover`,
+            publicIdPrefix: `cover_${finalSlug.slice(0, 12)}`,
+            isPrimary: true,
           });
+          finalCoverUrl = uploadRes.imageUrl;
+          finalCoverPublicId = uploadRes.publicId || null;
+        } catch (uploadErr: any) {
+          logger.warn({ error: uploadErr.message }, '[createHotel] Cloudinary upload fallback for cover image');
+          if (!finalCoverUrl) finalCoverUrl = rawCover.startsWith('http') ? rawCover : null;
         }
       }
 
-      return hotel;
-    });
+      return await prisma.$transaction(async (tx) => {
+        const isExplicitlyPublished = dto.status === HotelStatus.PUBLISHED || dto.publishImmediately === true || dto.publish === true;
+        const isExplicitlyDraft = dto.status === HotelStatus.DRAFT || dto.publicationStatus === HotelPublicationStatus.DRAFT;
+        const shouldPublish = isExplicitlyPublished || (!isExplicitlyDraft);
+        const initialStatus = shouldPublish ? HotelStatus.PUBLISHED : HotelStatus.DRAFT;
+        const initialPubStatus = shouldPublish ? HotelPublicationStatus.PUBLISHED : HotelPublicationStatus.DRAFT;
+        const initialVerifStatus = shouldPublish ? HotelVerificationStatus.APPROVED : HotelVerificationStatus.PENDING;
+
+        const hotel = await tx.hotel.create({
+          data: {
+            partnerId: isUuid(dto.partnerId) ? dto.partnerId : null,
+            category: dto.category || HotelCategory.BOUTIQUE_HERITAGE,
+            coverImageUrl: finalCoverUrl,
+            coverImagePublicId: finalCoverPublicId,
+            name: dto.name,
+            slug: finalSlug,
+            description: dto.description || 'Quality lodging partner in Ethiopia',
+            shortDescription: dto.shortDescription || null,
+            address: dto.address,
+            city: dto.city || 'Gondar',
+            subCity: dto.subCity || null,
+            latitude: Number(dto.latitude || 12.6078),
+            longitude: Number(dto.longitude || 37.4705),
+            contactPhone: dto.contactPhone || '+251 58 111 0000',
+            contactEmail: dto.contactEmail || null,
+            website: dto.website || null,
+            starRating: dto.starRating ? Number(dto.starRating) : 4,
+            checkInTime: dto.checkInTime || '14:00',
+            checkOutTime: dto.checkOutTime || '11:00',
+            timezone: dto.timezone || 'Africa/Addis_Ababa',
+            status: initialStatus,
+            verificationStatus: initialVerifStatus,
+            publicationStatus: initialPubStatus,
+            publishedAt: shouldPublish ? new Date() : null,
+            verifiedAt: shouldPublish ? new Date() : null,
+            verifiedByAdminId: shouldPublish && isUuid(adminId) ? adminId : null,
+            featured: dto.featured ?? false,
+            createdByAdminId: isUuid(adminId) ? adminId : null,
+          },
+        });
+
+        // Link amenities if provided
+        if (dto.amenitySlugs && dto.amenitySlugs.length > 0) {
+          const amenities = await tx.hotelAmenity.findMany({
+            where: { slug: { in: dto.amenitySlugs } },
+          });
+
+          for (const amenity of amenities) {
+            await tx.hotelAmenityRelation.create({
+              data: {
+                hotelId: hotel.id,
+                amenityId: amenity.id,
+              },
+            });
+          }
+        }
+
+        return hotel;
+      });
+    } catch (err: any) {
+      if (finalCoverPublicId) {
+        await HospitalityImageService.safeDelete(finalCoverPublicId);
+      }
+      logger.error({ err, name: dto.name }, '[createHotel] Database persistence error creating hotel property');
+      throw err;
+    }
   }
 
   /**
@@ -544,13 +567,32 @@ export class HotelService {
       throw new Error('HOTEL_NOT_FOUND: Hotel does not exist');
     }
 
-    return prisma.$transaction(async (tx) => {
-      const updated = await tx.hotel.update({
+    let updatedCoverUrl = dto.coverImageUrl !== undefined ? dto.coverImageUrl : undefined;
+    let updatedCoverPublicId = dto.coverImagePublicId !== undefined ? dto.coverImagePublicId : undefined;
+    const rawCover = dto.coverImageData || (dto.coverImageUrl && (dto.coverImageUrl.startsWith('data:') || dto.coverImageUrl.length > 500) ? dto.coverImageUrl : null);
+    let oldPublicIdToDelete: string | null = null;
+
+    if (rawCover && rawCover.startsWith('data:')) {
+      const uploadRes = await HospitalityImageService.processImage(rawCover, {
+        folder: `kings-taxi/hotels/hotel-${hotel.id}/cover`,
+        publicIdPrefix: `cover_${hotel.id.slice(0, 8)}`,
+        isPrimary: true,
+      });
+      updatedCoverUrl = uploadRes.imageUrl;
+      updatedCoverPublicId = uploadRes.publicId || undefined;
+      if (hotel.coverImagePublicId && hotel.coverImagePublicId !== uploadRes.publicId) {
+        oldPublicIdToDelete = hotel.coverImagePublicId;
+      }
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const saved = await tx.hotel.update({
         where: { id },
         data: {
           partnerId: dto.partnerId !== undefined ? dto.partnerId : undefined,
           category: dto.category !== undefined ? dto.category : undefined,
-          coverImageUrl: dto.coverImageUrl !== undefined ? dto.coverImageUrl : undefined,
+          coverImageUrl: updatedCoverUrl,
+          coverImagePublicId: updatedCoverPublicId,
           verificationStatus: dto.verificationStatus !== undefined ? dto.verificationStatus : undefined,
           publicationStatus: dto.publicationStatus !== undefined ? dto.publicationStatus : undefined,
           rejectionReason: dto.rejectionReason !== undefined ? dto.rejectionReason : undefined,
@@ -593,14 +635,60 @@ export class HotelService {
         }
       }
 
-      return updated;
+      return saved;
     });
+
+    if (oldPublicIdToDelete) {
+      await HospitalityImageService.safeDelete(oldPublicIdToDelete);
+    }
+
+    return updated;
+  }
+
+  /**
+   * Super Admin: Direct cover image upload and replacement for a hotel
+   */
+  async uploadCoverImage(id: string, fileData: string, adminId?: string) {
+    const hotel = await prisma.hotel.findUnique({ where: { id } });
+    if (!hotel) throw new Error('HOTEL_NOT_FOUND: Hotel does not exist');
+
+    const uploadRes = await HospitalityImageService.processImage(fileData, {
+      folder: `kings-taxi/hotels/hotel-${hotel.id}/cover`,
+      publicIdPrefix: `cover_${hotel.id.slice(0, 8)}`,
+      isPrimary: true,
+    });
+
+    const updated = await prisma.hotel.update({
+      where: { id },
+      data: {
+        coverImageUrl: uploadRes.imageUrl,
+        coverImagePublicId: uploadRes.publicId || null,
+        updatedByAdminId: isUuid(adminId) ? adminId : undefined,
+      },
+    });
+
+    if (hotel.coverImagePublicId && hotel.coverImagePublicId !== uploadRes.publicId) {
+      await HospitalityImageService.safeDelete(hotel.coverImagePublicId);
+    }
+
+    return updated;
   }
 
   /**
    * Super Admin: Publish hotel (makes visible to passenger mobile app)
    */
   async publishHotel(id: string, adminId?: string) {
+    if (!isUuid(id)) {
+      const builtin = BUILTIN_GONDAR_HOTELS.find((h) => h.id === id || h.slug === id);
+      if (builtin) {
+        builtin.status = HotelStatus.PUBLISHED;
+        builtin.publicationStatus = HotelPublicationStatus.PUBLISHED;
+        builtin.verificationStatus = HotelVerificationStatus.APPROVED;
+        return builtin;
+      }
+      throw new Error('HOTEL_NOT_FOUND: Hotel does not exist');
+    }
+
     const hotel = await prisma.hotel.findUnique({ where: { id } });
     if (!hotel) throw new Error('HOTEL_NOT_FOUND: Hotel does not exist');
 
@@ -609,8 +697,9 @@ export class HotelService {
       data: {
         status: HotelStatus.PUBLISHED,
         publicationStatus: HotelPublicationStatus.PUBLISHED,
+        verificationStatus: HotelVerificationStatus.APPROVED,
         publishedAt: new Date(),
-        updatedByAdminId: adminId,
+        updatedByAdminId: isUuid(adminId) ? adminId : null,
       },
     });
   }
@@ -619,6 +708,16 @@ export class HotelService {
    * Super Admin: Unpublish hotel
    */
   async unpublishHotel(id: string, adminId?: string) {
+    if (!isUuid(id)) {
+      const builtin = BUILTIN_GONDAR_HOTELS.find((h) => h.id === id || h.slug === id);
+      if (builtin) {
+        builtin.status = HotelStatus.UNPUBLISHED;
+        builtin.publicationStatus = HotelPublicationStatus.UNPUBLISHED;
+        return builtin;
+      }
+      throw new Error('HOTEL_NOT_FOUND: Hotel does not exist');
+    }
+
     const hotel = await prisma.hotel.findUnique({ where: { id } });
     if (!hotel) throw new Error('HOTEL_NOT_FOUND: Hotel does not exist');
 
@@ -627,7 +726,7 @@ export class HotelService {
       data: {
         status: HotelStatus.UNPUBLISHED,
         publicationStatus: HotelPublicationStatus.UNPUBLISHED,
-        updatedByAdminId: adminId,
+        updatedByAdminId: isUuid(adminId) ? adminId : null,
       },
     });
   }
@@ -669,6 +768,28 @@ export class HotelService {
       });
     }
 
+    const hotel = await prisma.hotel.findUnique({
+      where: { id },
+      include: {
+        images: true,
+        roomTypes: { include: { images: true } },
+      },
+    });
+
+    if (hotel) {
+      if (hotel.coverImagePublicId) {
+        await HospitalityImageService.safeDelete(hotel.coverImagePublicId);
+      }
+      for (const img of hotel.images) {
+        if (img.publicId) await HospitalityImageService.safeDelete(img.publicId);
+      }
+      for (const rt of hotel.roomTypes) {
+        for (const rImg of rt.images) {
+          if (rImg.publicId) await HospitalityImageService.safeDelete(rImg.publicId);
+        }
+      }
+    }
+
     return prisma.hotel.delete({ where: { id } });
   }
 
@@ -680,16 +801,17 @@ export class HotelService {
     if (!hotel) throw new Error('HOTEL_NOT_FOUND: Hotel does not exist');
 
     let finalImageUrl = dto.imageUrl;
-    let publicId: string | undefined = undefined;
+    let publicId: string | undefined = dto.publicId;
 
-    // Resilient Base64 / Cloudinary upload integration
-    if (dto.imageUrl && (dto.imageUrl.startsWith('data:') || dto.imageUrl.length > 500)) {
+    const raw = dto.fileData || dto.imageUrl;
+    if (raw && (raw.startsWith('data:') || raw.length > 500)) {
       try {
-        const uploadRes = await validateAndUploadDocument(dto.imageUrl, {
-          folder: 'kings-taxi/hotels',
-          publicIdPrefix: `htl_img_${hotelId.slice(0, 8)}`,
+        const uploadRes = await HospitalityImageService.processImage(raw, {
+          folder: `kings-taxi/hotels/hotel-${hotelId}/gallery`,
+          publicIdPrefix: `gallery_${hotelId.slice(0, 8)}`,
+          isPrimary: dto.isCover,
         });
-        finalImageUrl = uploadRes.fileUrl;
+        finalImageUrl = uploadRes.imageUrl;
         publicId = uploadRes.publicId;
       } catch (uploadErr: any) {
         logger.warn({ error: uploadErr.message }, '[addImage] Cloudinary upload fallback, storing direct payload');
@@ -697,6 +819,7 @@ export class HotelService {
     }
 
     if (dto.isCover) {
+      const oldCoverPublicId = hotel.coverImagePublicId;
       // Remove isCover flag from existing images and set as hotel cover
       await prisma.hotelImage.updateMany({
         where: { hotelId },
@@ -704,8 +827,14 @@ export class HotelService {
       });
       await prisma.hotel.update({
         where: { id: hotelId },
-        data: { coverImageUrl: finalImageUrl },
+        data: {
+          coverImageUrl: finalImageUrl,
+          coverImagePublicId: publicId || null,
+        },
       });
+      if (oldCoverPublicId && oldCoverPublicId !== publicId) {
+        await HospitalityImageService.safeDelete(oldCoverPublicId);
+      }
     }
 
     return prisma.hotelImage.create({
@@ -724,6 +853,10 @@ export class HotelService {
    * Super Admin: Remove hotel image
    */
   async deleteImage(imageId: string) {
+    const img = await prisma.hotelImage.findUnique({ where: { id: imageId } });
+    if (img?.publicId) {
+      await HospitalityImageService.safeDelete(img.publicId);
+    }
     return prisma.hotelImage.delete({ where: { id: imageId } });
   }
 
@@ -743,31 +876,41 @@ export class HotelService {
       const limit = Math.min(50, Math.max(1, params.limit || 10));
       const skip = (page - 1) * limit;
 
-      const where: any = {
-        status: HotelStatus.PUBLISHED,
-      };
+      const andConditions: any[] = [
+        {
+          OR: [
+            { status: HotelStatus.PUBLISHED },
+            { publicationStatus: HotelPublicationStatus.PUBLISHED },
+          ],
+        },
+        { status: { not: HotelStatus.ARCHIVED } },
+      ];
 
       if (params.city && params.city !== 'ALL') {
-        where.city = { equals: params.city, mode: 'insensitive' };
+        andConditions.push({ city: { equals: params.city, mode: 'insensitive' } });
       }
 
       if (params.featured !== undefined) {
-        where.featured = params.featured;
+        andConditions.push({ featured: params.featured });
       }
 
       if (params.starRating) {
-        where.starRating = { gte: params.starRating };
+        andConditions.push({ starRating: { gte: params.starRating } });
       }
 
       if (params.search && params.search.trim()) {
         const q = params.search.trim();
-        where.OR = [
-          { name: { contains: q, mode: 'insensitive' } },
-          { address: { contains: q, mode: 'insensitive' } },
-          { city: { contains: q, mode: 'insensitive' } },
-          { description: { contains: q, mode: 'insensitive' } },
-        ];
+        andConditions.push({
+          OR: [
+            { name: { contains: q, mode: 'insensitive' } },
+            { address: { contains: q, mode: 'insensitive' } },
+            { city: { contains: q, mode: 'insensitive' } },
+            { description: { contains: q, mode: 'insensitive' } },
+          ],
+        });
       }
+
+      const where: any = { AND: andConditions };
 
       const [hotels, total] = await Promise.all([
         prisma.hotel.findMany({
@@ -776,7 +919,13 @@ export class HotelService {
             id: true,
             name: true,
             slug: true,
+            description: true,
             shortDescription: true,
+            category: true,
+            coverImageUrl: true,
+            coverImagePublicId: true,
+            contactPhone: true,
+            contactEmail: true,
             address: true,
             city: true,
             subCity: true,
@@ -816,6 +965,7 @@ export class HotelService {
                 basePricePerNight: true,
                 currency: true,
                 maximumGuests: true,
+                totalInventory: true,
               },
               orderBy: { basePricePerNight: 'asc' },
             },
@@ -842,7 +992,7 @@ export class HotelService {
 
       // Format formatted response with starting price
       const formatted = hotels.map((h) => {
-        const coverImage = h.images.find((img) => img.isCover)?.imageUrl || h.images[0]?.imageUrl || '';
+        const coverImage = h.coverImageUrl || h.images.find((img) => img.isCover)?.imageUrl || h.images[0]?.imageUrl || '';
         const startingPrice = h.roomTypes[0] ? Number(h.roomTypes[0].basePricePerNight) : 0;
         const currency = h.roomTypes[0]?.currency || 'ETB';
         const airportTransferRate = h.transferRates[0]
@@ -860,20 +1010,30 @@ export class HotelService {
           id: h.id,
           name: h.name,
           slug: h.slug,
+          description: h.description || h.shortDescription || '',
           shortDescription: h.shortDescription,
+          category: h.category,
           address: h.address,
           city: h.city,
           subCity: h.subCity,
           latitude: h.latitude,
           longitude: h.longitude,
+          contactPhone: h.contactPhone,
+          contactEmail: h.contactEmail,
           starRating: h.starRating,
           featured: h.featured,
           checkInTime: h.checkInTime,
           checkOutTime: h.checkOutTime,
           coverImage,
+          coverImageUrl: coverImage,
           images: h.images,
           amenities: h.amenities.map((a) => a.amenity),
+          roomTypes: h.roomTypes.map((r) => ({
+            ...r,
+            basePricePerNight: Number(r.basePricePerNight),
+          })),
           startingPrice,
+          startingPriceETB: startingPrice,
           currency,
           airportTransferAvailable: Boolean(airportTransferRate),
           airportTransferRate,
@@ -890,13 +1050,7 @@ export class HotelService {
         },
       };
     } catch (err: any) {
-      if (isDbConnectionError(err)) {
-        logger.warn(
-          { err: err.message },
-          '[Hospitality] Database unreachable on port 5433. Serving built-in Gondar hotels for development.'
-        );
-        return this.getBuiltinHotels(params);
-      }
+      logger.error({ err }, '[listPublishedHotels] Database error retrieving published hotels');
       throw err;
     }
   }
@@ -958,12 +1112,16 @@ export class HotelService {
    * Public: Get complete hotel details by ID or slug
    */
   async getHotelDetails(idOrSlug: string, isPublic = true) {
-    try {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrSlug);
+    const isIdUuid = isUuid(idOrSlug);
 
-      const where: any = isUuid ? { id: idOrSlug } : { OR: [{ id: idOrSlug }, { slug: idOrSlug }] };
+    try {
+      const where: any = isIdUuid ? { id: idOrSlug } : { slug: idOrSlug };
       if (isPublic) {
-        where.status = HotelStatus.PUBLISHED;
+        where.OR = [
+          { status: HotelStatus.PUBLISHED },
+          { publicationStatus: HotelPublicationStatus.PUBLISHED },
+        ];
+        where.status = { not: HotelStatus.ARCHIVED };
       }
 
       const hotel = await prisma.hotel.findFirst({
@@ -978,6 +1136,9 @@ export class HotelService {
           roomTypes: {
             where: isPublic ? { status: 'ACTIVE' } : undefined,
             include: {
+              images: {
+                orderBy: [{ isPrimary: 'desc' }, { displayOrder: 'asc' }],
+              },
               rates: {
                 where: { status: 'ACTIVE' },
                 orderBy: { startDate: 'asc' },
@@ -992,34 +1153,44 @@ export class HotelService {
         },
       });
 
-      if (!hotel) return null;
+      if (!hotel) {
+        return null;
+      }
+
+      const coverImage = hotel.coverImageUrl || hotel.images.find((img) => img.isCover)?.imageUrl || hotel.images[0]?.imageUrl || '';
+      const availabilityMap = await inventoryService.getRoomTypesAvailabilityMap(hotel.roomTypes);
 
       return {
         ...hotel,
+        coverImage,
+        coverImageUrl: coverImage,
         startingPrice: hotel.roomTypes[0] ? Number(hotel.roomTypes[0].basePricePerNight) : 0,
+        startingPriceETB: hotel.roomTypes[0] ? Number(hotel.roomTypes[0].basePricePerNight) : 0,
         currency: hotel.roomTypes[0]?.currency || 'ETB',
         amenities: hotel.amenities.map((a) => a.amenity),
-        roomTypes: hotel.roomTypes.map((r) => ({
-          ...r,
-          basePricePerNight: Number(r.basePricePerNight),
-          rates: r.rates.map((rt) => ({
-            ...rt,
-            pricePerNight: Number(rt.pricePerNight),
-          })),
-        })),
+        roomTypes: hotel.roomTypes.map((r) => {
+          const avail = availabilityMap.get(r.id) ?? r.totalInventory;
+          return {
+            ...r,
+            availableInventory: avail,
+            availableRooms: avail,
+            basePricePerNight: Number(r.basePricePerNight),
+            photos: (r.images && r.images.length > 0)
+              ? r.images.map((img) => img.imageUrl)
+              : [],
+            rates: r.rates.map((rt) => ({
+              ...rt,
+              pricePerNight: Number(rt.pricePerNight),
+            })),
+          };
+        }),
         transferRates: hotel.transferRates.map((t) => ({
           ...t,
           fixedPrice: Number(t.fixedPrice),
         })),
       };
     } catch (err: any) {
-      if (isDbConnectionError(err)) {
-        logger.warn(
-          { err: err.message },
-          `[Hospitality] Database unreachable. Serving built-in details for ${idOrSlug}`
-        );
-        return this.getBuiltinHotelDetails(idOrSlug);
-      }
+      logger.error({ err, idOrSlug }, '[getHotelDetails] Database error retrieving hotel details');
       throw err;
     }
   }
@@ -1046,9 +1217,16 @@ export class HotelService {
               select: {
                 id: true,
                 name: true,
+                description: true,
                 basePricePerNight: true,
                 totalInventory: true,
+                maximumAdults: true,
+                maximumChildren: true,
+                maximumGuests: true,
                 status: true,
+                images: {
+                  orderBy: [{ isPrimary: 'desc' }, { displayOrder: 'asc' }],
+                },
               },
             },
             _count: {
@@ -1066,8 +1244,23 @@ export class HotelService {
         prisma.hotel.count(),
       ]);
 
+      const allRoomTypes = hotels.flatMap((h) => h.roomTypes || []);
+      const availabilityMap = await inventoryService.getRoomTypesAvailabilityMap(allRoomTypes);
+
+      const enrichedHotels = hotels.map((h) => ({
+        ...h,
+        roomTypes: (h.roomTypes || []).map((rt) => {
+          const avail = availabilityMap.get(rt.id) ?? rt.totalInventory;
+          return {
+            ...rt,
+            availableInventory: avail,
+            availableRooms: avail,
+          };
+        }),
+      }));
+
       return {
-        hotels,
+        hotels: enrichedHotels,
         pagination: {
           page,
           limit,
@@ -1076,31 +1269,7 @@ export class HotelService {
         },
       };
     } catch (err: any) {
-      if (isDbConnectionError(err)) {
-        logger.warn('[listAdminHotels] DB unreachable, returning built-in hotels');
-        const hotels = BUILTIN_GONDAR_HOTELS.map((h) => ({
-          ...h,
-          partner: {
-            id: 'hp-gondar-hospitality-corp',
-            businessName: 'Gondar Heritage Hospitality Group Ltd',
-            partnerCode: 'HP-10001',
-          },
-          _count: {
-            roomTypes: h.roomTypes?.length || 3,
-            transferRates: 1,
-            hotelBookings: 5,
-          },
-        }));
-        return {
-          hotels,
-          pagination: {
-            page: 1,
-            limit,
-            total: hotels.length,
-            totalPages: 1,
-          },
-        };
-      }
+      logger.error({ err }, '[listAdminHotels] Database error listing admin hotels');
       throw err;
     }
   }

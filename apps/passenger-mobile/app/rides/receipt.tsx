@@ -14,7 +14,7 @@ import { CheckCircle2, Navigation, MapPin, Share2 } from 'lucide-react-native';
 import { theme } from '../../src/theme';
 import {
   AppHeader,
-  PriceBreakdown,
+  DriverAvatar, PriceBreakdown,
   RatingComponent,
   PrimaryButton,
 } from '../../src/components';
@@ -154,7 +154,7 @@ export default function RideReceiptScreen() {
 
           {ride.driver && (
             <View style={styles.driverSnippet}>
-              <Image source={{ uri: ride.driver.photoUrl }} style={styles.driverImg} />
+              <DriverAvatar uri={ride.driver.photoUrl} size={44} />
               <View>
                 <Text style={styles.driverSnippetName}>{ride.driver.name}</Text>
                 <Text style={styles.driverSnippetVehicle}>

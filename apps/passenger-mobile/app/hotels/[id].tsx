@@ -1,5 +1,5 @@
 import { SafeAreaView } from 'react-native-safe-area-context';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -10,8 +10,9 @@ import {
   Linking,
   ActivityIndicator,
   Platform,
+  AppState,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import {
   MapPin,
   Phone,
@@ -25,12 +26,17 @@ import {
   Car,
   ChevronRight,
   Sparkles,
+  AlertCircle,
+  ArrowLeft,
+  RefreshCw,
+  Camera,
 } from 'lucide-react-native';
 import { theme } from '../../src/theme';
 import {
   AppHeader,
   RatingComponent,
   PrimaryButton,
+  RoomImageCarousel,
 } from '../../src/components';
 import { HotelService } from '../../src/services/hotel.service';
 import { Hotel, AirportTransferRateDto } from '../../src/types';
@@ -38,52 +44,168 @@ import { mockHotels } from '../../src/mocks';
 import { formatETB } from '../../src/utils/currency';
 import { useTranslation } from '../../src/i18n';
 
+const EMPTY_IMAGES: string[] = [];
+
 export default function HotelDetailScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams();
   const { t } = useTranslation(['hotels', 'common', 'navigation']);
 
-  const [hotel, setHotel] = useState<Hotel>(
-    () => mockHotels.find((h) => h.id === id) || mockHotels[0]
-  );
+  const [hotel, setHotel] = useState<Hotel | null>(null);
   const [transferRates, setTransferRates] = useState<AirportTransferRateDto[]>([]);
   const [selectedRoomId, setSelectedRoomId] = useState<string>('');
   const [selectedImageIndex, setSelectedImageIndex] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const hotelId = (id as string) || hotel.id;
+  const hotelId = Array.isArray(id) ? id[0] || '' : id || '';
+
+  const loadHotel = useCallback(async () => {
+    if (!hotelId) return;
+    setIsLoading(true);
+    setError(null);
+    try {
+      const [hotelRes, ratesRes] = await Promise.all([
+        HotelService.getHotelById(hotelId),
+        HotelService.getTransferRates(hotelId),
+      ]);
+
+      if (hotelRes.success && hotelRes.data) {
+        let loadedHotel = hotelRes.data;
+        // If rooms array is empty, fetch rooms explicitly
+        if (!loadedHotel.rooms || loadedHotel.rooms.length === 0) {
+          const roomsRes = await HotelService.getHotelRooms(hotelId);
+          if (roomsRes.success && roomsRes.data.length > 0) {
+            loadedHotel = { ...loadedHotel, rooms: roomsRes.data };
+          }
+        }
+        setHotel(loadedHotel);
+        if (loadedHotel.rooms.length > 0) {
+          setSelectedRoomId(loadedHotel.rooms[0].id);
+        }
+      } else {
+        setError(hotelRes.error || 'Hotel property not found.');
+      }
+
+      if (ratesRes.success && ratesRes.data) {
+        setTransferRates(ratesRes.data);
+      }
+    } catch (err: any) {
+      setError(err.message || 'Failed to load hotel details.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [hotelId]);
 
   useEffect(() => {
-    let isMounted = true;
-    async function loadHotel() {
+    let cancelled = false;
+    async function init() {
+      if (!hotelId) return;
       setIsLoading(true);
+      setError(null);
       try {
         const [hotelRes, ratesRes] = await Promise.all([
           HotelService.getHotelById(hotelId),
           HotelService.getTransferRates(hotelId),
         ]);
+        if (cancelled) return;
 
-        if (isMounted) {
-          if (hotelRes.success && hotelRes.data) {
-            setHotel(hotelRes.data);
-            if (hotelRes.data.rooms.length > 0) {
-              setSelectedRoomId(hotelRes.data.rooms[0].id);
+        if (hotelRes.success && hotelRes.data) {
+          let loadedHotel = hotelRes.data;
+          if (!loadedHotel.rooms || loadedHotel.rooms.length === 0) {
+            const roomsRes = await HotelService.getHotelRooms(hotelId);
+            if (!cancelled && roomsRes.success && roomsRes.data.length > 0) {
+              loadedHotel = { ...loadedHotel, rooms: roomsRes.data };
             }
           }
-          if (ratesRes.success && ratesRes.data) {
-            setTransferRates(ratesRes.data);
+          if (!cancelled) {
+            setHotel(loadedHotel);
+            if (loadedHotel.rooms.length > 0) {
+              setSelectedRoomId(loadedHotel.rooms[0].id);
+            }
           }
+        } else if (!cancelled) {
+          setError(hotelRes.error || 'Hotel property not found.');
+        }
+
+        if (!cancelled && ratesRes.success && ratesRes.data) {
+          setTransferRates(ratesRes.data);
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setError(err.message || 'Failed to load hotel details.');
         }
       } finally {
-        if (isMounted) setIsLoading(false);
+        if (!cancelled) {
+          setIsLoading(false);
+        }
       }
     }
-
-    loadHotel();
+    init();
     return () => {
-      isMounted = false;
+      cancelled = true;
     };
   }, [hotelId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadHotel();
+    }, [loadHotel])
+  );
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        loadHotel();
+      }
+    });
+    return () => subscription.remove();
+  }, [loadHotel]);
+
+  if (isLoading && !hotel) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <AppHeader title="Hotel Details" showBack />
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color={theme.colors.antiqueGold} />
+          <Text style={styles.loadingText}>Loading hotel and room inventory...</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (error && !hotel) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <AppHeader title="Hotel Not Found" showBack />
+        <View style={styles.errorFullContainer}>
+          <AlertCircle size={40} color="#D32F2F" />
+          <Text style={styles.errorTitle}>Hotel Unavailable</Text>
+          <Text style={styles.errorMessage}>{error}</Text>
+          <View style={styles.errorActionsRow}>
+            <TouchableOpacity
+              style={styles.retryBtn}
+              onPress={loadHotel}
+              activeOpacity={0.8}
+            >
+              <RefreshCw size={14} color="#FFF" />
+              <Text style={styles.retryBtnText}>Retry</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.backBtn}
+              onPress={() => router.back()}
+              activeOpacity={0.8}
+            >
+              <ArrowLeft size={14} color={theme.colors.text} />
+              <Text style={styles.backBtnText}>Return to Hotels</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (!hotel) return null;
 
   const selectedRoom =
     hotel.rooms.find((r) => r.id === selectedRoomId) || hotel.rooms[0];
@@ -226,10 +348,10 @@ export default function HotelDetailScreen() {
                     {rate.vehicleCategory === 'SEDAN'
                       ? 'Standard Sedan'
                       : rate.vehicleCategory === 'SUV'
-                      ? 'Executive SUV'
-                      : rate.vehicleCategory === 'VAN'
-                      ? 'Passenger Van'
-                      : rate.vehicleCategory}
+                        ? 'Executive SUV'
+                        : rate.vehicleCategory === 'VAN'
+                          ? 'Passenger Van'
+                          : rate.vehicleCategory}
                   </Text>
                 </View>
                 <Text style={styles.transferPriceTag}>
@@ -271,26 +393,25 @@ export default function HotelDetailScreen() {
           <Text style={styles.sectionTitle}>{t('availableRooms')}</Text>
           {hotel.rooms.map((room) => {
             const isSelected = room.id === selectedRoomId;
+            const roomImages = room.photos || EMPTY_IMAGES;
             return (
-              <TouchableOpacity
+              <View
                 key={room.id}
-                activeOpacity={0.85}
-                onPress={() => setSelectedRoomId(room.id)}
                 style={[
                   styles.roomCard,
                   isSelected && styles.roomCardSelected,
                 ]}
               >
-                <Image
-                  source={{
-                    uri:
-                      room.photos && room.photos.length > 0
-                        ? room.photos[0]
-                        : hotel.heroImage,
-                  }}
-                  style={styles.roomImage}
+                <RoomImageCarousel
+                  images={roomImages}
+                  roomTitle={room.title}
                 />
-                <View style={styles.roomDetails}>
+
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={() => setSelectedRoomId(room.id)}
+                  style={styles.roomDetails}
+                >
                   <View style={styles.roomHeaderRow}>
                     <Text style={styles.roomTitle}>{room.title}</Text>
                     {isSelected && (
@@ -312,19 +433,20 @@ export default function HotelDetailScreen() {
                       </Text>
                     </View>
                   </View>
+
                   <View style={styles.roomPriceRow}>
                     <Text style={styles.roomPrice}>
                       {formatETB(room.pricePerNight)}
                       <Text style={styles.perNight}> / {t('common:perNight')}</Text>
                     </Text>
-                    <Text style={styles.availabilityText}>
+                    <Text style={[styles.availabilityText, room.availableCount <= 0 && { color: theme.colors.danger }]}>
                       {room.availableCount > 0
                         ? `${room.availableCount} rooms available`
-                        : 'Available on request'}
+                        : 'Sold Out'}
                     </Text>
                   </View>
-                </View>
-              </TouchableOpacity>
+                </TouchableOpacity>
+              </View>
             );
           })}
         </View>
@@ -612,6 +734,69 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.brightGold,
     backgroundColor: theme.colors.paleGold,
   },
+  roomImageContainer: {
+    position: 'relative',
+    width: '100%',
+    height: 140,
+    backgroundColor: theme.colors.surfaceMuted,
+  },
+  photoCountBadge: {
+    position: 'absolute',
+    bottom: 8,
+    right: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(15, 23, 42, 0.82)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: theme.borderRadius.full,
+  },
+  photoCountText: {
+    ...theme.typography.captionBold,
+    color: '#FFF',
+    fontSize: 10,
+  },
+  roomGalleryContainer: {
+    marginTop: theme.spacing.sm,
+    paddingTop: theme.spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.borderGold,
+  },
+  roomGalleryLabel: {
+    ...theme.typography.captionBold,
+    color: theme.colors.textSecondary,
+    marginBottom: 6,
+  },
+  roomGalleryScroll: {
+    gap: 8,
+  },
+  roomGalleryThumbWrap: {
+    position: 'relative',
+    borderRadius: theme.borderRadius.sm,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: theme.colors.borderGold,
+  },
+  roomGalleryThumb: {
+    width: 64,
+    height: 48,
+    backgroundColor: theme.colors.surfaceMuted,
+  },
+  primaryPhotoBadge: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+    paddingVertical: 1,
+  },
+  primaryPhotoText: {
+    ...theme.typography.captionBold,
+    color: '#FBBF24',
+    fontSize: 8,
+    textAlign: 'center',
+  },
   roomImage: {
     width: '100%',
     height: 140,
@@ -695,5 +880,75 @@ const styles = StyleSheet.create({
   },
   reserveBtn: {
     margin: theme.spacing.md,
+  },
+  loadingContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 32,
+  },
+  loadingText: {
+    ...theme.typography.body,
+    color: theme.colors.textMuted,
+    marginTop: 12,
+  },
+  errorFullContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 32,
+    marginHorizontal: 16,
+  },
+  errorTitle: {
+    ...theme.typography.h3,
+    color: '#C62828',
+    marginTop: 16,
+    marginBottom: 8,
+    fontWeight: '700',
+  },
+  errorMessage: {
+    ...theme.typography.body,
+    color: theme.colors.textMuted,
+    textAlign: 'center',
+    fontSize: 14,
+    lineHeight: 20,
+    marginBottom: 24,
+  },
+  errorActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: theme.colors.antiqueGold,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: theme.borderRadius.md,
+  },
+  retryBtnText: {
+    ...theme.typography.captionBold,
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: theme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: theme.borderRadius.md,
+  },
+  backBtnText: {
+    ...theme.typography.captionBold,
+    color: theme.colors.text,
+    fontSize: 13,
+    fontWeight: '500',
   },
 });

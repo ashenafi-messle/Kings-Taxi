@@ -68,6 +68,11 @@ const envSchema = z.object({
   CHAPA_SECRET_KEY: z.string().optional(),
   CHAPA_PUBLIC_KEY: z.string().optional(),
 
+  // OpenRouteService (HeiGIT) & OpenFreeMap Configuration
+  ORS_API_KEY: z.string().optional(),
+  ORS_BASE_URL: z.string().default('https://api.heigit.org/openrouteservice/v2'),
+  MAP_STYLE_URL: z.string().default('https://tiles.openfreemap.org/styles/liberty'),
+
   // Render Deployment & SSH Tunnel Configuration
   SSH_KEY_PATH: z.string().optional(),
   SSH_KNOWN_HOSTS_PATH: z.string().optional(),

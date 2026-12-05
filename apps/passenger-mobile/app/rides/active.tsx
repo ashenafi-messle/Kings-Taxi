@@ -1,5 +1,5 @@
 import { SafeAreaView } from 'react-native-safe-area-context';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -12,6 +12,7 @@ import {
   Alert,
   Modal,
   ActivityIndicator,
+  AppState,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
@@ -37,52 +38,84 @@ import {
 import { theme } from '../../src/theme';
 import {
   AppHeader,
+  DriverAvatar,
   InteractiveMap,
   StatusBadge,
   PrimaryButton,
   SecondaryButton,
   ConfirmationModal,
-  VehicleCard,
+  ErrorBoundary,
 } from '../../src/components';
 import { useRideStore, useAuthStore } from '../../src/stores';
-import { GONDAR_LOCATIONS, networkService, NetworkState, offlineGpsQueueService } from '../../src/services';
+import {
+  GONDAR_LOCATIONS,
+  LocationService,
+  networkService,
+  NetworkState,
+  offlineGpsQueueService,
+} from '../../src/services';
+import { passengerRideSocket } from '../../src/services/passengerRideSocket';
 import { formatETB } from '../../src/utils/currency';
 import { useTranslation } from '../../src/i18n';
-import { AddressLocation, VehicleCategory, VehicleOption } from '../../src/types';
+import { AddressLocation } from '../../src/types';
 
-export default function ActiveRideScreen() {
+function ActiveRideScreenContent() {
   const router = useRouter();
   const { t } = useTranslation(['transportation', 'common', 'navigation']);
   const user = useAuthStore((s) => s.user);
+  const authToken = useAuthStore((s) => s.token);
 
-  const {
-    currentRide,
-    activeTracking,
-    destinationRevision,
-    availableVehicles,
-    selectedCategory,
-    journeyDistanceMeters,
-    journeyDurationSeconds,
-    finalFareBreakdown,
-    syncRideState,
-    requestDestinationChange,
-    selectVehicleForApprovedRide,
-    cancelRide,
-    resetRide,
-    simulateDriverApproval,
-    simulateDriverArrival,
-    simulateTripStart,
-    simulateTripCompletion,
-  } = useRideStore();
+  const currentRide = useRideStore((s) => s.currentRide);
+  const activeTracking = useRideStore((s) => s.activeTracking);
+  const tripTrail = useRideStore((s) => s.tripTrail);
+  const plannedRoute = useRideStore((s) => s.plannedRoute);
+  const journeyDistanceMeters = useRideStore((s) => s.journeyDistanceMeters);
+  const journeyDurationSeconds = useRideStore((s) => s.journeyDurationSeconds);
+  const finalFareBreakdown = useRideStore((s) => s.finalFareBreakdown);
+  const syncError = useRideStore((s) => s.syncError);
+  const syncRideState = useRideStore((s) => s.syncRideState);
+  const requestDestinationChange = useRideStore((s) => s.requestDestinationChange);
+  const cancelRide = useRideStore((s) => s.cancelRide);
+  const resetRide = useRideStore((s) => s.resetRide);
 
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [showDestinationModal, setShowDestinationModal] = useState(false);
   const [selectedNewDest, setSelectedNewDest] = useState<AddressLocation | null>(null);
   const [isSubmittingRevision, setIsSubmittingRevision] = useState(false);
   const [revisionFeedback, setRevisionFeedback] = useState<string | null>(null);
-  const [tempSelectedCategory, setTempSelectedCategory] = useState<VehicleCategory>(selectedCategory || 'comfort');
   const [networkState, setNetworkState] = useState<NetworkState>(networkService.getNetworkState());
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(0);
+  const [locationPermissionGranted, setLocationPermissionGranted] = useState<boolean>(false);
+
+  // Request foreground location permission non-blockingly so MapLibre UserLocation never crashes
+  useEffect(() => {
+    let active = true;
+    LocationService.checkPermissions()
+      .then(async (perm) => {
+        if (!active) return;
+        if (perm.granted) {
+          setLocationPermissionGranted(true);
+          return;
+        }
+        if (perm.canAskAgain) {
+          const requested = await LocationService.requestPermissions();
+          if (active) setLocationPermissionGranted(Boolean(requested.granted));
+        }
+      })
+      .catch(() => {
+        if (active) setLocationPermissionGranted(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Recover active ride if user opens active screen without in-memory currentRide
+  useEffect(() => {
+    if (!currentRide?.id) {
+      void syncRideState();
+    }
+  }, [currentRide?.id, syncRideState]);
 
   // Monitor network transitions & auto-sync offline queue
   useEffect(() => {
@@ -105,17 +138,89 @@ export default function ActiveRideScreen() {
     return () => unsub();
   }, [currentRide?.id]);
 
-  // Background polling every 3.5s to keep state synchronized with backend
+  // Real-time Socket.IO subscription + authorized ride room join + AppState foreground sync + controlled fallback
   useEffect(() => {
     if (!currentRide?.id) return;
+    const rideId = currentRide.id;
 
-    syncRideState(currentRide.id);
+    syncRideState(rideId);
+
+    const handleTripStartEvent = (payload: any) => {
+      useRideStore.getState().applyTripStarted(payload);
+      if (payload?.rideId) {
+        void useRideStore.getState().fetchTripRoute(payload.rideId, true);
+      }
+    };
+
+    const disconnectSocket = passengerRideSocket.connect({
+      onConnect: () => {
+        passengerRideSocket.joinRideRoom(rideId);
+        syncRideState(rideId);
+        passengerRideSocket.requestTripSync(rideId);
+      },
+      onRequestAccepted: (payload) => {
+        useRideStore.getState().applyRealtimeRideEvent(payload, 'DRIVER_APPROVED');
+      },
+      onRequestRejected: (payload) => {
+        useRideStore.getState().applyRealtimeRideEvent(payload, 'REJECTED');
+      },
+      onRequestCancelled: (payload) => {
+        useRideStore.getState().applyRealtimeRideEvent(payload, 'CANCELLED');
+      },
+      onRequestExpired: (payload) => {
+        useRideStore.getState().applyRealtimeRideEvent(payload, 'EXPIRED');
+      },
+      onTripStarted: handleTripStartEvent,
+      onTripStateUpdated: (payload) => {
+        if (payload?.status === 'TRIP_STARTED' || payload?.status === 'IN_PROGRESS') {
+          handleTripStartEvent(payload);
+        } else {
+          useRideStore.getState().applyTripTrackingSync(payload);
+        }
+      },
+      onTripLocationUpdate: (payload) => {
+        useRideStore.getState().applyTripLocationUpdate(payload);
+      },
+      onTripFareUpdated: (payload) => {
+        useRideStore.getState().applyTripFareUpdated(payload);
+      },
+      onTripCompleted: (payload) => {
+        useRideStore.getState().applyTripCompleted(payload);
+      },
+      onTripTrackingSync: (payload) => {
+        useRideStore.getState().applyTripTrackingSync(payload);
+      },
+    });
+
+    let lastForegroundSyncMs = Date.now();
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        const now = Date.now();
+        if (passengerRideSocket.isConnected()) {
+          passengerRideSocket.joinRideRoom(rideId);
+          passengerRideSocket.requestTripSync(rideId);
+        }
+        if (now - lastForegroundSyncMs >= 3000) {
+          lastForegroundSyncMs = now;
+          syncRideState(rideId);
+        }
+      }
+    });
+
+    // Controlled fallback polling (every 15s only while app is active and socket is disconnected)
     const interval = setInterval(() => {
-      syncRideState(currentRide.id);
-    }, 3500);
+      if (AppState.currentState === 'active' && !passengerRideSocket.isConnected()) {
+        syncRideState(rideId);
+      }
+    }, 15000);
 
-    return () => clearInterval(interval);
-  }, [currentRide?.id]);
+    return () => {
+      passengerRideSocket.leaveRideRoom(rideId);
+      disconnectSocket();
+      appStateSub.remove();
+      clearInterval(interval);
+    };
+  }, [currentRide?.id, authToken]);
 
   // Android hardware back handler for active ride
   useEffect(() => {
@@ -152,6 +257,36 @@ export default function ActiveRideScreen() {
     return () => backSub.remove();
   }, [showCancelModal, showDestinationModal, currentRide, router]);
 
+  const pickupCoords = useMemo(
+    () => currentRide?.pickup?.coordinates || { latitude: 12.6074, longitude: 37.4589 },
+    [currentRide?.pickup?.coordinates?.latitude, currentRide?.pickup?.coordinates?.longitude]
+  );
+
+  const destinationCoords = useMemo(
+    () => currentRide?.destination?.coordinates,
+    [currentRide?.destination?.coordinates?.latitude, currentRide?.destination?.coordinates?.longitude]
+  );
+
+  const driverCoords = useMemo(() => {
+    if (
+      activeTracking?.lastLatitude !== undefined &&
+      activeTracking?.lastLongitude !== undefined &&
+      Number.isFinite(Number(activeTracking.lastLatitude)) &&
+      Number.isFinite(Number(activeTracking.lastLongitude))
+    ) {
+      return {
+        latitude: Number(activeTracking.lastLatitude),
+        longitude: Number(activeTracking.lastLongitude),
+      };
+    }
+    return currentRide?.driver?.currentLocation;
+  }, [
+    activeTracking?.lastLatitude,
+    activeTracking?.lastLongitude,
+    currentRide?.driver?.currentLocation?.latitude,
+    currentRide?.driver?.currentLocation?.longitude,
+  ]);
+
   // If no ride exists, render empty fallback
   if (!currentRide) {
     return (
@@ -174,11 +309,26 @@ export default function ActiveRideScreen() {
   }
 
   const { driver, status, pickup, destination, passengerContactPhone, subcityName } = currentRide;
-
-  // Handle vehicle confirmation after driver approval
-  const handleConfirmVehicleSelection = async () => {
-    await selectVehicleForApprovedRide(tempSelectedCategory);
-  };
+  const isTerminalStage = status === 'REJECTED' || status === 'EXPIRED' || status === 'CANCELLED';
+  const isWaitingStage =
+    status === 'DRAFT' ||
+    status === 'WAITING_FOR_DRIVER' ||
+    status === 'REQUESTED' ||
+    status === 'SEARCHING_DRIVER';
+  const isTripActiveStage = status === 'TRIP_STARTED' || status === 'IN_PROGRESS';
+  const isDriverMatchedStage =
+    status === 'DRIVER_ASSIGNED' ||
+    status === 'DRIVER_APPROVED' ||
+    status === 'DRIVER_ARRIVING' ||
+    status === 'VEHICLE_SELECTED' ||
+    status === 'DRIVER_ARRIVED' ||
+    isTripActiveStage;
+  const isTripCompletedStage =
+    status === 'TRIP_COMPLETED' ||
+    status === 'AWAITING_PAYMENT' ||
+    status === 'PAYMENT_PENDING' ||
+    status === 'PAYMENT_FAILED';
+  const isPaymentDoneStage = status === 'PAYMENT_COMPLETED';
 
   const handleConfirmCancel = async () => {
     setShowCancelModal(false);
@@ -205,34 +355,48 @@ export default function ActiveRideScreen() {
     }
   };
 
-  // Live elapsed minutes
+  // Live elapsed minutes (freeze once completed using authoritative backend duration)
   const getElapsedMinutes = () => {
+    if (currentRide.status === 'TRIP_COMPLETED' || currentRide.status === 'PAYMENT_COMPLETED') {
+      return (
+        finalFareBreakdown?.durationMinutes ??
+        (journeyDurationSeconds > 0 ? Math.max(1, Math.round(journeyDurationSeconds / 60)) : currentRide.estimatedDurationMins || 1)
+      );
+    }
     if (!currentRide.startedAt) return Math.round(journeyDurationSeconds / 60) || 1;
     const diffMs = Date.now() - new Date(currentRide.startedAt).getTime();
     return Math.max(1, Math.round(diffMs / 60000));
   };
 
-  // Live distance in KM
-  const liveDistanceKm = activeTracking?.officialDistanceMeters
-    ? (activeTracking.officialDistanceMeters / 1000).toFixed(2)
-    : journeyDistanceMeters > 0
-    ? (journeyDistanceMeters / 1000).toFixed(2)
-    : currentRide.distanceKm > 0
-    ? currentRide.distanceKm.toFixed(2)
-    : '0.00';
+  // Live distance in KM (prefer authoritative backend breakdown when available)
+  const liveDistanceKm =
+    finalFareBreakdown?.distanceKm !== undefined && finalFareBreakdown.distanceKm > 0
+      ? finalFareBreakdown.distanceKm.toFixed(2)
+      : activeTracking?.officialDistanceMeters
+        ? (activeTracking.officialDistanceMeters / 1000).toFixed(2)
+        : journeyDistanceMeters > 0
+          ? (journeyDistanceMeters / 1000).toFixed(2)
+          : currentRide.distanceKm > 0
+            ? currentRide.distanceKm.toFixed(2)
+            : '0.00';
 
   const isGpsInterrupted = activeTracking?.trackingQuality === 'INTERRUPTED';
 
-  // Dynamic Fare calculation
-  const baseRate = tempSelectedCategory === 'vip' ? 200 : tempSelectedCategory === 'comfort' ? 150 : 100;
-  const kmRate = tempSelectedCategory === 'vip' ? 45 : tempSelectedCategory === 'comfort' ? 35 : 25;
-  const minRate = tempSelectedCategory === 'vip' ? 4 : tempSelectedCategory === 'comfort' ? 3 : 2;
+  const effectiveCategory = currentRide.vehicleCategory || 'comfort';
+
+  // Authoritative backend fare breakdown (fallback to category estimate only if pre-completion)
+  const baseRate = effectiveCategory === 'vip' ? 200 : effectiveCategory === 'comfort' ? 150 : 100;
+  const kmRate = effectiveCategory === 'vip' ? 45 : effectiveCategory === 'comfort' ? 35 : 25;
+  const minRate = effectiveCategory === 'vip' ? 4 : effectiveCategory === 'comfort' ? 3 : 2;
 
   const currentDistanceKmNum = Number(liveDistanceKm) || 0;
   const currentElapsedMinsNum = getElapsedMinutes();
+  const displayBaseFare = finalFareBreakdown?.baseFare ?? baseRate;
+  const displayDistanceFare = finalFareBreakdown?.distanceFare ?? Math.round(currentDistanceKmNum * kmRate);
+  const displayTimeFare = finalFareBreakdown?.timeFare ?? Math.round(currentElapsedMinsNum * minRate);
   const calculatedFare =
-    currentRide.finalPrice ||
-    finalFareBreakdown?.totalFare ||
+    finalFareBreakdown?.totalFare ??
+    currentRide.finalPrice ??
     Math.round(baseRate + currentDistanceKmNum * kmRate + currentElapsedMinsNum * minRate);
 
   const handleProceedToPayment = () => {
@@ -240,7 +404,7 @@ export default function ActiveRideScreen() {
       pathname: '/payments/checkout',
       params: {
         amount: calculatedFare,
-        description: `Kings Taxi Ride (${tempSelectedCategory.toUpperCase()}) • Ref: ${currentRide.bookingReference || currentRide.id}`,
+        description: `Kings Taxi Ride (${effectiveCategory.toUpperCase()}) • Ref: ${currentRide.bookingReference || currentRide.id}`,
         serviceCategory: 'ride',
       },
     });
@@ -289,8 +453,22 @@ export default function ActiveRideScreen() {
           </View>
         )}
 
+        {/* Sync Error Recovery Banner */}
+        {syncError && (
+          <View style={styles.offlineNoticeBanner}>
+            <AlertTriangle size={18} color="#92400E" />
+            <View style={styles.offlineNoticeTextWrap}>
+              <Text style={styles.offlineNoticeTitle}>Live Trip Sync Interrupted</Text>
+              <Text style={styles.offlineNoticeSubtitle}>{syncError}</Text>
+            </View>
+            <TouchableOpacity onPress={() => currentRide?.id && syncRideState(currentRide.id)}>
+              <Text style={{ fontWeight: '700', color: '#92400E', fontSize: 12 }}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         {/* GPS Interruption Warning Banner */}
-        {isGpsInterrupted && status === 'TRIP_STARTED' && (
+        {isGpsInterrupted && isTripActiveStage && (
           <View style={styles.interruptionBanner}>
             <AlertTriangle size={18} color="#B45309" />
             <View style={styles.interruptionTextContainer}>
@@ -303,9 +481,42 @@ export default function ActiveRideScreen() {
         )}
 
         {/* =========================================================================
+            TERMINAL REQUEST STATES: REJECTED / EXPIRED / CANCELLED
+           ========================================================================= */}
+        {isTerminalStage && (
+          <View style={styles.waitingCard}>
+            <View style={styles.pulseContainer}>
+              <XCircle size={40} color={theme.colors.danger} />
+            </View>
+            <Text style={styles.waitingTitle}>
+              {status === 'REJECTED'
+                ? 'Driver Declined Request'
+                : status === 'EXPIRED'
+                  ? 'Request Timed Out'
+                  : 'Ride Request Cancelled'}
+            </Text>
+            <Text style={styles.waitingSubtitle}>
+              {status === 'REJECTED'
+                ? currentRide.rejectionReason || 'The selected driver is unable to take this request. Please choose another available driver.'
+                : status === 'EXPIRED'
+                  ? 'No response was received before the request expired. Please select an available driver and try again.'
+                  : currentRide.cancellationReason || 'This ride request has been cancelled.'}
+            </Text>
+            <PrimaryButton
+              title="Choose Another Driver"
+              onPress={() => {
+                resetRide();
+                router.replace('/rides/book');
+              }}
+              style={{ width: '100%', marginTop: theme.spacing.md }}
+            />
+          </View>
+        )}
+
+        {/* =========================================================================
             STAGE 1: WAITING FOR DRIVER APPROVAL
            ========================================================================= */}
-        {(status === 'WAITING_FOR_DRIVER' || status === 'REQUESTED' || status === 'SEARCHING_DRIVER') && (
+        {isWaitingStage && (
           <View style={styles.waitingCard}>
             <View style={styles.pulseContainer}>
               <ActivityIndicator size="large" color={theme.colors.primaryDark} />
@@ -327,16 +538,6 @@ export default function ActiveRideScreen() {
               </View>
             </View>
 
-            {/* Test Simulation Helper for Fast Verification */}
-            <TouchableOpacity
-              style={styles.simulationBtn}
-              onPress={simulateDriverApproval}
-              activeOpacity={0.8}
-            >
-              <Sparkles size={14} color="#C9A227" />
-              <Text style={styles.simulationBtnText}>Demo: Simulate Driver Approval</Text>
-            </TouchableOpacity>
-
             <SecondaryButton
               title="Cancel Request"
               onPress={() => setShowCancelModal(true)}
@@ -348,279 +549,149 @@ export default function ActiveRideScreen() {
         )}
 
         {/* =========================================================================
-            STAGE 2: DRIVER APPROVED -> VEHICLE SELECTION
+            STAGE 2, 3 & 4: DRIVER APPROVED, ARRIVING, ARRIVED, OR JOURNEY IN PROGRESS
            ========================================================================= */}
-        {status === 'DRIVER_APPROVED' && (
-          <View style={styles.approvedCard}>
-            <View style={styles.approvedBanner}>
-              <CheckCircle size={20} color="#15803D" />
-              <Text style={styles.approvedBannerText}>Driver Approved Your Request!</Text>
-            </View>
+        {isDriverMatchedStage && (
+            <>
+              {/* Interactive GPS Map (Driver Authoritative Source • Cached 2D Support) */}
+              <InteractiveMap
+                pickupCoords={pickupCoords}
+                destinationCoords={destinationCoords}
+                driverCoords={driverCoords}
+                trail={tripTrail}
+                plannedRoute={plannedRoute?.coordinates}
+                permissionGranted={locationPermissionGranted}
+                isOffline={!networkState.isInternetReachable}
+                cachedRegionName="Gondar City"
+                height={240}
+                style={styles.map}
+              />
 
-            {/* Driver Profile Card */}
-            {driver && (
-              <View style={styles.driverProfileBox}>
-                <Image source={{ uri: driver.photoUrl }} style={styles.driverAvatarLarge} />
-                <View style={styles.driverProfileMeta}>
-                  <Text style={styles.driverNameLarge}>{driver.name}</Text>
-                  <View style={styles.driverStatsRow}>
-                    <Star size={14} color="#F59E0B" fill="#F59E0B" />
-                    <Text style={styles.driverRatingLarge}>{driver.rating.toFixed(1)}</Text>
-                    <Text style={styles.driverDotDivider}>•</Text>
-                    <Text style={styles.driverTripsLarge}>{driver.totalTrips} completed trips</Text>
-                  </View>
-                  <Text style={styles.driverVehicleModel}>
-                    {driver.vehicleColor} {driver.vehicleMake} {driver.vehicleModel}
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            {/* Post-Approval Vehicle Category Selection */}
-            <View style={styles.vehicleSelectHeader}>
-              <Car size={18} color={theme.colors.primaryDark} />
-              <Text style={styles.vehicleSelectTitle}>Select Your Vehicle for this Trip:</Text>
-            </View>
-            <Text style={styles.vehicleSelectSubtitle}>
-              Choose your preferred vehicle tier. Metered fare will be calculated according to these rates.
-            </Text>
-
-            <View style={styles.vehiclesList}>
-              {availableVehicles.map((vehicle: VehicleOption) => {
-                const isSelected = tempSelectedCategory === vehicle.id;
-                return (
-                  <TouchableOpacity
-                    key={vehicle.id}
-                    style={[styles.vehicleOptionCard, isSelected && styles.vehicleOptionCardSelected]}
-                    onPress={() => setTempSelectedCategory(vehicle.id)}
-                    activeOpacity={0.85}
-                  >
-                    <View style={styles.vehicleOptionLeft}>
-                      <View style={[styles.vehicleIconCircle, isSelected && styles.vehicleIconCircleSelected]}>
-                        <Car size={22} color={isSelected ? theme.colors.primaryDark : theme.colors.textMuted} />
-                      </View>
-                      <View>
-                        <Text style={styles.vehicleOptionName}>{vehicle.name}</Text>
-                        <Text style={styles.vehicleOptionDesc}>{vehicle.description}</Text>
-                        <Text style={styles.vehicleOptionRates}>
-                          Base: ETB {vehicle.baseFare} • ETB {vehicle.ratePerKm}/km • ETB {vehicle.ratePerMin}/min
-                        </Text>
-                      </View>
-                    </View>
-                    <View style={[styles.radioCircle, isSelected && styles.radioCircleSelected]}>
-                      {isSelected && <View style={styles.radioInnerDot} />}
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            <PrimaryButton
-              title="Confirm Vehicle Selection"
-              onPress={handleConfirmVehicleSelection}
-              icon={<ChevronRight size={18} color="#FFFFFF" />}
-              style={styles.confirmVehicleBtn}
-            />
-          </View>
-        )}
-
-        {/* =========================================================================
-            STAGE 3 & 4: DRIVER ARRIVING, ARRIVED, OR JOURNEY IN PROGRESS
-           ========================================================================= */}
-        {(status === 'DRIVER_ARRIVING' ||
-          status === 'VEHICLE_SELECTED' ||
-          status === 'DRIVER_ARRIVED' ||
-          status === 'TRIP_STARTED') && (
-          <>
-            {/* Interactive GPS Map (Driver Authoritative Source • Cached 2D Support) */}
-            <InteractiveMap
-              pickupCoords={pickup?.coordinates || { latitude: 12.6074, longitude: 37.4589 }}
-              destinationCoords={destination?.coordinates}
-              driverCoords={
-                activeTracking?.lastLatitude && activeTracking?.lastLongitude
-                  ? { latitude: activeTracking.lastLatitude, longitude: activeTracking.lastLongitude }
-                  : driver?.currentLocation || { latitude: 12.608, longitude: 37.469 }
-              }
-              isOffline={!networkState.isInternetReachable}
-              cachedRegionName="Gondar City"
-              height={220}
-              style={styles.map}
-            />
-
-            {/* Driver Status Card */}
-            <View style={styles.driverArrivalCard}>
-              <View style={styles.driverArrivalHeader}>
-                <View style={styles.arrivalStatusLeft}>
-                  {status === 'DRIVER_ARRIVED' ? (
-                    <CheckCircle size={22} color={theme.colors.success} />
-                  ) : status === 'TRIP_STARTED' ? (
-                    <Navigation size={22} color={theme.colors.primaryDark} />
-                  ) : (
-                    <Car size={22} color={theme.colors.primaryDark} />
-                  )}
-                  <View>
-                    <Text style={styles.arrivalStatusTitle}>
-                      {status === 'DRIVER_ARRIVED'
-                        ? 'Driver Arrived at Pickup!'
-                        : status === 'TRIP_STARTED'
-                        ? 'Journey in Progress • Live GPS'
-                        : 'Driver is Heading to You'}
-                    </Text>
-                    <Text style={styles.arrivalStatusSubtitle}>
-                      {status === 'DRIVER_ARRIVED'
-                        ? 'Please meet your driver and board the vehicle'
-                        : status === 'TRIP_STARTED'
-                        ? networkState.isInternetReachable
-                          ? 'Authoritative tracking via driver GPS terminal'
-                          : 'Network offline: GNSS recording to local SQLite queue'
-                        : 'Estimated arrival in 3-5 minutes'}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-
-              {/* Driver & Vehicle Plate Banner */}
-              {driver && (
-                <View style={styles.driverInfoBanner}>
-                  <Image source={{ uri: driver.photoUrl }} style={styles.driverAvatarSmall} />
-                  <View style={styles.driverDetailsCol}>
-                    <Text style={styles.driverNameSmall}>{driver.name}</Text>
-                    <Text style={styles.driverVehiclePlate}>
-                      {driver.vehicleColor} {driver.vehicleMake} {driver.vehicleModel} •{' '}
-                      <Text style={styles.plateHighlight}>{driver.vehiclePlate}</Text>
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.callHotlineBtn}
-                    onPress={() => Linking.openURL('tel:+251918000000')}
-                  >
-                    <Phone size={16} color="#FFFFFF" />
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              {/* Live Telematics Metrics (Distance, Duration & Connectivity) */}
-              {status === 'TRIP_STARTED' && (
-                <View style={styles.telematicsGrid}>
-                  <View style={styles.telemetricBox}>
-                    <Compass size={18} color={theme.colors.primaryDark} />
-                    <Text style={styles.telemetricLabel}>Measured Distance</Text>
-                    <Text style={styles.telemetricValue}>{liveDistanceKm} km</Text>
-                  </View>
-                  <View style={styles.telemetricDivider} />
-                  <View style={styles.telemetricBox}>
-                    <Clock size={18} color={theme.colors.primaryDark} />
-                    <Text style={styles.telemetricLabel}>Journey Duration</Text>
-                    <Text style={styles.telemetricValue}>{getElapsedMinutes()} mins</Text>
-                  </View>
-                  <View style={styles.telemetricDivider} />
-                  <View style={styles.telemetricBox}>
-                    {networkState.isInternetReachable ? (
-                      <ShieldCheck size={18} color={theme.colors.success} />
+              {/* Driver Status Card */}
+              <View style={styles.driverArrivalCard}>
+                <View style={styles.driverArrivalHeader}>
+                  <View style={styles.arrivalStatusLeft}>
+                    {status === 'DRIVER_ARRIVED' ? (
+                      <CheckCircle size={22} color={theme.colors.success} />
+                    ) : isTripActiveStage ? (
+                      <Navigation size={22} color={theme.colors.primaryDark} />
                     ) : (
-                      <WifiOff size={18} color="#B45309" />
+                      <Car size={22} color={theme.colors.primaryDark} />
                     )}
-                    <Text style={styles.telemetricLabel}>Telematics</Text>
-                    <Text
-                      style={[
-                        styles.telemetricValue,
-                        {
-                          color: networkState.isInternetReachable ? theme.colors.success : '#B45309',
-                          fontSize: 12,
-                        },
-                      ]}
-                    >
-                      {networkState.isInternetReachable
-                        ? isGpsInterrupted
-                          ? 'Degraded'
-                          : networkState.networkType === 'wifi'
-                          ? 'Wi-Fi'
-                          : 'Mobile 4G'
-                        : `Offline (${pendingOfflineCount})`}
-                    </Text>
-                  </View>
-                </View>
-              )}
-
-              {/* Simulation buttons for fast demonstration */}
-              {status !== 'TRIP_STARTED' && (
-                <TouchableOpacity
-                  style={styles.simulationBtn}
-                  onPress={simulateTripStart}
-                  activeOpacity={0.8}
-                >
-                  <Sparkles size={14} color="#C9A227" />
-                  <Text style={styles.simulationBtnText}>Demo: Board Vehicle & Start Journey</Text>
-                </TouchableOpacity>
-              )}
-
-              {status === 'TRIP_STARTED' && (
-                <>
-                  <TouchableOpacity
-                    style={[styles.simulationBtn, { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }]}
-                    onPress={simulateTripCompletion}
-                    activeOpacity={0.8}
-                  >
-                    <Sparkles size={14} color="#15803D" />
-                    <Text style={[styles.simulationBtnText, { color: '#15803D' }]}>
-                      Demo: Driver Ends Journey (Arrived at Destination)
-                    </Text>
-                  </TouchableOpacity>
-
-                  {/* Network Switching Simulation Controls (Acceptance Test Helpers) */}
-                  <View style={styles.networkSimContainer}>
-                    <Text style={styles.networkSimTitle}>Network Switching Controls (Test Suite):</Text>
-                    <View style={styles.networkSimRow}>
-                      <TouchableOpacity
-                        style={[
-                          styles.networkSimChip,
-                          networkState.networkType === 'wifi' && networkState.isInternetReachable && styles.networkSimChipActive,
-                        ]}
-                        onPress={() => networkService.simulateNetworkState('wifi', true)}
-                      >
-                        <Wifi size={12} color={networkState.networkType === 'wifi' ? '#FFFFFF' : theme.colors.text} />
-                        <Text style={[styles.networkSimChipText, networkState.networkType === 'wifi' && styles.networkSimChipTextActive]}>
-                          Wi-Fi
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={[
-                          styles.networkSimChip,
-                          networkState.networkType === 'cellular_4g' && networkState.isInternetReachable && styles.networkSimChipActive,
-                        ]}
-                        onPress={() => networkService.simulateNetworkState('cellular_4g', true)}
-                      >
-                        <Radio size={12} color={networkState.networkType === 'cellular_4g' ? '#FFFFFF' : theme.colors.text} />
-                        <Text style={[styles.networkSimChipText, networkState.networkType === 'cellular_4g' && styles.networkSimChipTextActive]}>
-                          4G Mobile
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={[
-                          styles.networkSimChip,
-                          !networkState.isInternetReachable && styles.networkSimChipActiveOffline,
-                        ]}
-                        onPress={() => networkService.simulateNetworkState('none', false)}
-                      >
-                        <WifiOff size={12} color={!networkState.isInternetReachable ? '#FFFFFF' : theme.colors.danger} />
-                        <Text style={[styles.networkSimChipText, !networkState.isInternetReachable && styles.networkSimChipTextActive]}>
-                          Offline Outage
-                        </Text>
-                      </TouchableOpacity>
+                    <View>
+                      <Text style={styles.arrivalStatusTitle}>
+                        {status === 'DRIVER_ARRIVED'
+                          ? 'Driver Arrived at Pickup!'
+                          : isTripActiveStage
+                            ? 'Journey in Progress • Live GPS'
+                            : status === 'DRIVER_APPROVED' || status === 'DRIVER_ASSIGNED'
+                              ? 'Driver Approved • Heading to Pickup'
+                              : 'Driver is Heading to You'}
+                      </Text>
+                      <Text style={styles.arrivalStatusSubtitle}>
+                        {status === 'DRIVER_ARRIVED'
+                          ? 'Please meet your driver and board the vehicle'
+                          : isTripActiveStage
+                            ? !driverCoords
+                              ? 'Waiting for first live GPS coordinate from driver...'
+                              : networkState.isInternetReachable
+                                ? 'Authoritative tracking via driver GPS terminal'
+                                : 'Network offline: GNSS recording to local SQLite queue'
+                            : 'Estimated arrival in 3-5 minutes'}
+                      </Text>
                     </View>
                   </View>
-                </>
-              )}
-            </View>
-          </>
-        )}
+                </View>
+
+                {/* Driver & Vehicle Plate Banner */}
+                {driver && (
+                  <View style={styles.driverInfoBanner}>
+                    <DriverAvatar uri={driver.photoUrl} size={46} style={styles.driverAvatarSmall} />
+                    <View style={styles.driverDetailsCol}>
+                      <Text style={styles.driverNameSmall}>{driver.name}</Text>
+                      <Text style={styles.driverVehiclePlate}>
+                        {driver.vehicleColor} {driver.vehicleMake} {driver.vehicleModel} •{' '}
+                        <Text style={styles.plateHighlight}>{driver.vehiclePlate}</Text>
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.callHotlineBtn}
+                      onPress={() => Linking.openURL('tel:+251918000000')}
+                    >
+                      <Phone size={16} color="#FFFFFF" />
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {/* Live Telematics Metrics (Distance, Duration & Connectivity) */}
+                {isTripActiveStage && (
+                  <View style={styles.telematicsGrid}>
+                    <View style={styles.telemetricBox}>
+                      <Compass size={18} color={theme.colors.primaryDark} />
+                      <Text style={styles.telemetricLabel}>Measured Distance</Text>
+                      <Text style={styles.telemetricValue}>{liveDistanceKm} km</Text>
+                    </View>
+                    <View style={styles.telemetricDivider} />
+                    <View style={styles.telemetricBox}>
+                      <Clock size={18} color={theme.colors.primaryDark} />
+                      <Text style={styles.telemetricLabel}>Journey Duration</Text>
+                      <Text style={styles.telemetricValue}>{getElapsedMinutes()} mins</Text>
+                    </View>
+                    <View style={styles.telemetricDivider} />
+                    <View style={styles.telemetricBox}>
+                      {networkState.isInternetReachable ? (
+                        <ShieldCheck size={18} color={theme.colors.success} />
+                      ) : (
+                        <WifiOff size={18} color="#B45309" />
+                      )}
+                      <Text style={styles.telemetricLabel}>Telematics</Text>
+                      <Text
+                        style={[
+                          styles.telemetricValue,
+                          {
+                            color: networkState.isInternetReachable ? theme.colors.success : '#B45309',
+                            fontSize: 12,
+                          },
+                        ]}
+                      >
+                        {networkState.isInternetReachable
+                          ? isGpsInterrupted
+                            ? 'Degraded'
+                            : networkState.networkType === 'wifi'
+                              ? 'Wi-Fi'
+                              : 'Mobile 4G'
+                          : `Offline (${pendingOfflineCount})`}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+
+                {/* Simulation buttons for fast demonstration */}
+                {isTripActiveStage && (
+                  <View style={styles.networkSimContainer}>
+                    <Text style={styles.networkSimTitle}>
+                      {driverCoords
+                        ? 'Live GPS tracking is active and synchronized with your driver.'
+                        : 'Trip started — waiting for initial driver GPS fix.'}
+                    </Text>
+                    {plannedRoute && Number.isFinite(plannedRoute.plannedDistanceMeters) ? (
+                      <Text style={[styles.networkSimTitle, { marginTop: 4, color: '#2563EB' }]}>
+                        Planned Road Route: {(plannedRoute.plannedDistanceMeters / 1000).toFixed(2)} km
+                        {plannedRoute.estimatedDurationSeconds > 0
+                          ? ` (~${Math.max(1, Math.round(plannedRoute.estimatedDurationSeconds / 60))} min est.)`
+                          : ''}
+                      </Text>
+                    ) : null}
+                  </View>
+                )}
+              </View>
+            </>
+          )}
 
         {/* =========================================================================
             STAGE 5: TRIP COMPLETED -> DYNAMIC FARE CHECKOUT
            ========================================================================= */}
-        {status === 'TRIP_COMPLETED' && (
+        {isTripCompletedStage && (
           <View style={styles.completedCard}>
             <View style={styles.completedHeader}>
               <CheckCircle size={32} color={theme.colors.success} />
@@ -633,25 +704,31 @@ export default function ActiveRideScreen() {
             {/* Dynamic Metered Fare Breakdown */}
             <View style={styles.fareSummaryCard}>
               <View style={styles.fareHeaderRow}>
-                <Text style={styles.fareCategoryLabel}>Category: {tempSelectedCategory.toUpperCase()}</Text>
+                <Text style={styles.fareCategoryLabel}>Category: {effectiveCategory.toUpperCase()}</Text>
                 <Text style={styles.fareTotalTop}>{formatETB(calculatedFare)}</Text>
               </View>
               <View style={styles.fareDivider} />
               <View style={styles.fareRowItem}>
                 <Text style={styles.fareRowLabel}>Base Starting Fare</Text>
-                <Text style={styles.fareRowVal}>ETB {baseRate}</Text>
+                <Text style={styles.fareRowVal}>{formatETB(displayBaseFare)}</Text>
               </View>
               <View style={styles.fareRowItem}>
                 <Text style={styles.fareRowLabel}>
-                  Distance Travelled ({liveDistanceKm} km @ ETB {kmRate}/km)
+                  Distance Travelled ({liveDistanceKm} km)
                 </Text>
-                <Text style={styles.fareRowVal}>ETB {Math.round(currentDistanceKmNum * kmRate)}</Text>
+                <Text style={styles.fareRowVal}>{formatETB(displayDistanceFare)}</Text>
               </View>
               <View style={styles.fareRowItem}>
                 <Text style={styles.fareRowLabel}>
-                  Journey Duration ({currentElapsedMinsNum} mins @ ETB {minRate}/min)
+                  Journey Duration ({currentElapsedMinsNum} mins)
                 </Text>
-                <Text style={styles.fareRowVal}>ETB {Math.round(currentElapsedMinsNum * minRate)}</Text>
+                <Text style={styles.fareRowVal}>{formatETB(displayTimeFare)}</Text>
+              </View>
+              <View style={styles.fareRowItem}>
+                <Text style={styles.fareRowLabel}>Route</Text>
+                <Text style={styles.fareRowVal} numberOfLines={1}>
+                  {pickup?.title || 'Pickup'} → {destination?.title || 'Destination'}
+                </Text>
               </View>
               <View style={styles.fareDivider} />
               <View style={styles.fareTotalRow}>
@@ -672,7 +749,7 @@ export default function ActiveRideScreen() {
         {/* =========================================================================
             STAGE 6: PAYMENT COMPLETED
            ========================================================================= */}
-        {status === 'PAYMENT_COMPLETED' && (
+        {isPaymentDoneStage && (
           <View style={styles.completedCard}>
             <CheckCircle size={48} color={theme.colors.success} />
             <Text style={styles.completedTitle}>Payment Confirmed!</Text>
@@ -691,6 +768,26 @@ export default function ActiveRideScreen() {
             />
           </View>
         )}
+
+        {/* Fallback if status is unrecognized so screen never renders blank white */}
+        {!isTerminalStage &&
+          !isWaitingStage &&
+          !isDriverMatchedStage &&
+          !isTripCompletedStage &&
+          !isPaymentDoneStage && (
+            <View style={styles.waitingCard}>
+              <ActivityIndicator size="large" color={theme.colors.primaryDark} />
+              <Text style={styles.waitingTitle}>Synchronizing Ride State</Text>
+              <Text style={styles.waitingSubtitle}>
+                Refreshing your live trip status from Kings Taxi servers...
+              </Text>
+              <PrimaryButton
+                title="Refresh Trip Status"
+                onPress={() => syncRideState(currentRide.id)}
+                style={{ width: '100%', marginTop: theme.spacing.md }}
+              />
+            </View>
+          )}
       </ScrollView>
 
       {/* Cancel Confirmation Modal */}
@@ -705,6 +802,19 @@ export default function ActiveRideScreen() {
         isDestructive
       />
     </SafeAreaView>
+  );
+}
+
+export default function ActiveRideScreen() {
+  const handleRecoverActiveRide = () => {
+    const rideId = useRideStore.getState().currentRide?.id;
+    void useRideStore.getState().syncRideState(rideId).catch(() => null);
+  };
+
+  return (
+    <ErrorBoundary onReset={handleRecoverActiveRide}>
+      <ActiveRideScreenContent />
+    </ErrorBoundary>
   );
 }
 
