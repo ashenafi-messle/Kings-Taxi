@@ -1,10 +1,99 @@
-import { describe, it, expect } from 'vitest';
-import { adminAuthService, SUPER_ADMIN_PERMISSIONS } from '../../src/modules/auth/adminAuth.service';
+import { describe, it, expect, vi } from 'vitest';
+import jwt from 'jsonwebtoken';
+import { UserRoleType, AccountStatus } from '@prisma/client';
+import { env } from '../../src/config/env';
+import { prisma } from '../../src/core/database/prisma';
+import {
+  adminAuthService,
+  seedAdminForTesting,
+  SUPER_ADMIN_PERMISSIONS,
+} from '../../src/modules/auth/adminAuth.service';
 import { hospitalityBookingService, fallbackHotelBookingsCache } from '../../src/modules/hospitality/booking.service';
 import { heritageTourBookingService } from '../../src/modules/heritage/booking.service';
 import { notificationService } from '../../src/modules/notifications/notification.service';
 
-describe('Admin Authentication & Real Account Provisioning', () => {
+seedAdminForTesting({
+  id: '00000000-0000-4000-8000-000000000001',
+  fullName: 'Test Admin One',
+  email: 'ashurack664@gmail.com',
+  password: '12345678',
+});
+seedAdminForTesting({
+  id: '00000000-0000-4000-8000-000000000002',
+  fullName: 'Test Admin Two',
+  email: 'ambelugesese@gmail.com',
+  password: '12345678',
+});
+seedAdminForTesting({
+  id: '00000000-0000-4000-8000-000000000003',
+  fullName: 'Test Admin Three',
+  email: 'admin@kingstaxi.et',
+  password: 'Admin@123',
+});
+
+describe('Admin Authentication & Account Provisioning', () => {
+  it('validates persisted sessions and fails closed when the session store is unavailable', async () => {
+    const originalNodeEnv = env.NODE_ENV;
+    const adminId = '00000000-0000-4000-8000-000000000001';
+    const sessionId = 'fam_adm_persisted_test';
+    const activeSession = {
+      userId: adminId,
+      adminId,
+      userType: UserRoleType.SUPER_ADMIN,
+      familyId: sessionId,
+      expiresAt: new Date(Date.now() + 60_000),
+      isRevoked: false,
+      admin: {
+        id: adminId,
+        role: UserRoleType.SUPER_ADMIN,
+        accountStatus: AccountStatus.ACTIVE,
+      },
+    };
+    const expiredSession = { ...activeSession, expiresAt: new Date(Date.now() - 60_000) };
+    const revokedSession = { ...activeSession, isRevoked: true };
+    const mismatchedSession = { ...activeSession, adminId: '00000000-0000-4000-8000-000000000099' };
+    const findSession = vi
+      .spyOn(prisma.refreshToken, 'findFirst')
+      .mockResolvedValueOnce(activeSession as never)
+      .mockResolvedValueOnce(expiredSession as never)
+      .mockResolvedValueOnce(revokedSession as never)
+      .mockResolvedValueOnce(mismatchedSession as never)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+
+    env.NODE_ENV = 'development';
+    try {
+      await expect(
+        adminAuthService.isSessionActive(adminId, sessionId, UserRoleType.SUPER_ADMIN)
+      ).resolves.toBe(true);
+      expect(findSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            familyId: sessionId,
+            adminId,
+            userId: adminId,
+            userType: UserRoleType.SUPER_ADMIN,
+            isRevoked: false,
+          }),
+        })
+      );
+      await expect(
+        adminAuthService.isSessionActive(adminId, sessionId, UserRoleType.SUPER_ADMIN)
+      ).resolves.toBe(false);
+      await expect(
+        adminAuthService.isSessionActive(adminId, sessionId, UserRoleType.SUPER_ADMIN)
+      ).resolves.toBe(false);
+      await expect(
+        adminAuthService.isSessionActive(adminId, sessionId, UserRoleType.SUPER_ADMIN)
+      ).resolves.toBe(false);
+      await expect(
+        adminAuthService.isSessionActive(adminId, sessionId, UserRoleType.SUPER_ADMIN)
+      ).rejects.toMatchObject({ statusCode: 503 });
+    } finally {
+      findSession.mockRestore();
+      env.NODE_ENV = originalNodeEnv;
+    }
+  });
+
   it('authenticates Account 1 (ashurack664@gmail.com) with real credentials and unlocks full access directly', async () => {
     const res = await adminAuthService.login({
       email: 'ashurack664@gmail.com',
@@ -368,8 +457,29 @@ describe('Hotel & Heritage Booking Approval Workflow', () => {
         password: 'Admin@123',
       });
 
-      const logoutResult = await adminAuthService.logout(loginRes.refreshToken, loginRes.user.id);
+      const decoded = jwt.decode(loginRes.token) as jwt.JwtPayload;
+      expect(decoded.sessionId).toBeDefined();
+      expect(
+        await adminAuthService.isSessionActive(
+          loginRes.user.id,
+          decoded.sessionId,
+          loginRes.user.role
+        )
+      ).toBe(true);
+
+      const logoutResult = await adminAuthService.logout(
+        loginRes.refreshToken,
+        loginRes.user.id,
+        decoded.sessionId
+      );
       expect(logoutResult.loggedOut).toBe(true);
+      expect(
+        await adminAuthService.isSessionActive(
+          loginRes.user.id,
+          decoded.sessionId,
+          loginRes.user.role
+        )
+      ).toBe(false);
 
       // Attempting to refresh after logout must be rejected
       await expect(

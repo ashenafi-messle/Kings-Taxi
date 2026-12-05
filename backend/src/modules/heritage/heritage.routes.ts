@@ -38,7 +38,7 @@ heritageRouter.get(
     if (req.headers.authorization) {
       return authenticateToken(req, res, next);
     }
-    next();
+    return next();
   },
   (req: Request, res: Response) => heritageController.publicHeritageEvents(req, res)
 );

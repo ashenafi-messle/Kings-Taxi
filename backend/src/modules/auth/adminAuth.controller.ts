@@ -230,7 +230,7 @@ export class AdminAuthController {
         if (match) rawRefreshToken = decodeURIComponent(match[1]);
       }
       const adminId = req.user?.sub;
-      await adminAuthService.logout(rawRefreshToken, adminId);
+      await adminAuthService.logout(rawRefreshToken, adminId, req.user?.sessionId);
       try {
         res.clearCookie('kt_admin_refresh_token', { path: '/api/v1/auth/admin' });
       } catch {
@@ -243,7 +243,12 @@ export class AdminAuthController {
       } catch {
         // Non-blocking
       }
-      ApiResponse.success(res, { loggedOut: true }, 'Administrator session terminated');
+      ApiResponse.error(
+        res,
+        err.code || 'LOGOUT_ERROR',
+        err.message || 'Unable to terminate administrator session.',
+        err.statusCode || 503
+      );
     }
   }
 }

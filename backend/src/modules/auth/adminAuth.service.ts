@@ -81,7 +81,7 @@ export interface AdminResetSessionData {
   updatedAt: Date;
 }
 
-// In-Memory Admin Fallback Store (Ensures seamless local dev & test reliability when DB SSH tunnel is offline)
+// In-memory administrator records are restricted to test fixtures and non-authentication fallbacks.
 const inMemoryAdmins = new Map<string, AdminUserRecord>();
 const inMemoryResets = new Map<string, AdminResetSessionData>();
 
@@ -101,61 +101,36 @@ export interface AdminRefreshTokenRecord {
 }
 const inMemoryAdminRefreshTokens = new Map<string, AdminRefreshTokenRecord>();
 
-// Initialize default Super Admin accounts synchronously so inMemoryAdmins is always populated
-function initInMemoryAdmins() {
-  const seedAccounts = [
-    {
-      id: '00000000-0000-4000-8000-000000000001',
-      fullName: 'Ashura CK',
-      email: 'ashurack664@gmail.com',
-      password: '12345678',
-      department: 'Central Executive Operations',
-      phoneNumber: '+251 91 100 0001',
-      mustChangePassword: false,
-    },
-    {
-      id: '00000000-0000-4000-8000-000000000002',
-      fullName: 'Ambelu Gesese',
-      email: 'ambelugesese@gmail.com',
-      password: '12345678',
-      department: 'Platform Architecture & Operations',
-      phoneNumber: '+251 91 100 0002',
-      mustChangePassword: false,
-    },
-    {
-      id: '00000000-0000-4000-8000-000000000003',
-      fullName: 'Ashenafi Messle',
-      email: 'admin@kingstaxi.et',
-      password: 'Admin@123',
-      department: 'Executive Operations',
-      phoneNumber: '+251 91 100 2233',
-      mustChangePassword: false,
-    },
-  ];
-
-  for (const acc of seedAccounts) {
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = hashPasswordSync(acc.password, salt);
-    inMemoryAdmins.set(acc.email.toLowerCase(), {
-      id: acc.id,
-      fullName: acc.fullName,
-      email: acc.email.toLowerCase(),
-      phoneNumber: acc.phoneNumber,
-      passwordHash: `${hash}:${salt}`,
-      passwordSalt: salt,
-      role: UserRoleType.SUPER_ADMIN,
-      avatarUrl: '/branding/kings-taxi-monogram.png',
-      department: acc.department,
-      accountStatus: AccountStatus.ACTIVE,
-      mustChangePassword: false,
-      lastLoginAt: null,
-      createdAt: new Date('2026-01-01'),
-      updatedAt: new Date(),
-    });
+export function seedAdminForTesting(params: {
+  id: string;
+  fullName: string;
+  email: string;
+  password: string;
+  department?: string;
+}): void {
+  if (env.NODE_ENV !== 'test') {
+    throw new Error('Test administrator fixtures are only available in test environments.');
   }
-}
 
-initInMemoryAdmins();
+  const email = params.email.trim().toLowerCase();
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = hashPasswordSync(params.password, salt);
+  inMemoryAdmins.set(email, {
+    id: params.id,
+    fullName: params.fullName,
+    email,
+    passwordHash: `${hash}:${salt}`,
+    passwordSalt: salt,
+    role: UserRoleType.SUPER_ADMIN,
+    avatarUrl: '/branding/kings-taxi-monogram.png',
+    department: params.department,
+    accountStatus: AccountStatus.ACTIVE,
+    mustChangePassword: false,
+    lastLoginAt: null,
+    createdAt: new Date('2026-01-01'),
+    updatedAt: new Date(),
+  });
+}
 
 export const SUPER_ADMIN_PERMISSIONS = [
   'manage_all',
@@ -195,21 +170,20 @@ export class AdminAuthService {
     const cleanEmail = params.email.trim().toLowerCase();
     let admin: AdminUserRecord | null = null;
 
-    // 1. Attempt database lookup
-    try {
-      const dbAdmin = await prisma.adminUser.findUnique({
-        where: { email: cleanEmail },
-      });
-      if (dbAdmin) {
-        admin = dbAdmin as AdminUserRecord;
+    // Test accounts are intentionally isolated from PostgreSQL.
+    if (env.NODE_ENV === 'test') {
+      admin = inMemoryAdmins.get(cleanEmail) || null;
+    } else {
+      try {
+        const dbAdmin = await prisma.adminUser.findUnique({
+          where: { email: cleanEmail },
+        });
+        if (dbAdmin) {
+          admin = dbAdmin as AdminUserRecord;
+        }
+      } catch (err: any) {
+        logger.warn({ err: err.message }, '[AdminAuthService] Database lookup failed during login');
       }
-    } catch (err: any) {
-      logger.warn({ err: err.message }, '[AdminAuthService] Database offline or error, falling back to in-memory store');
-    }
-
-    // 2. Fallback to in-memory store if DB lookup didn't yield an admin
-    if (!admin && inMemoryAdmins.has(cleanEmail)) {
-      admin = inMemoryAdmins.get(cleanEmail)!;
     }
 
     if (!admin) {
@@ -262,32 +236,37 @@ export class AdminAuthService {
     // 4. Update last login timestamp
     const now = new Date();
     admin.lastLoginAt = now;
-    try {
-      await prisma.adminUser.update({
-        where: { id: admin.id },
-        data: { lastLoginAt: now },
-      });
-    } catch {
-      // Non-blocking in fallback mode
+    if (env.NODE_ENV !== 'test') {
+      try {
+        await prisma.adminUser.update({
+          where: { id: admin.id },
+          data: { lastLoginAt: now },
+        });
+      } catch {
+        // Non-blocking in fallback mode
+      }
     }
 
-    // 5. Generate secure JWT token
+    const sessionId = `fam_adm_${Date.now()}_${crypto.randomBytes(8).toString('hex')}`;
+    const refreshToken = await this.createRefreshToken(
+      admin.id,
+      admin.role,
+      sessionId,
+      params.ipAddress,
+      params.userAgent
+    );
+
+    // Bind each access token to the persisted, revocable refresh-token family.
     const token = jwt.sign(
       {
         sub: admin.id,
         role: admin.role,
         email: admin.email,
+        sessionId,
+        permissions: SUPER_ADMIN_PERMISSIONS,
       },
       env.JWT_ACCESS_SECRET,
       { expiresIn: (env.ACCESS_TOKEN_EXPIRY || '15m') as any }
-    );
-
-    const refreshToken = await this.createRefreshToken(
-      admin.id,
-      admin.role,
-      undefined,
-      params.ipAddress,
-      params.userAgent
     );
 
     // 6. Record successful audit log
@@ -359,23 +338,30 @@ export class AdminAuthService {
     // Store in-memory for resilience & tests
     inMemoryAdminRefreshTokens.set(tokenHash, recordData);
 
-    try {
-      await prisma.refreshToken.create({
-        data: {
-          id,
-          userId: adminId,
-          userType: role,
-          tokenHash,
-          familyId: tokenFamily,
-          expiresAt,
-          ipAddress: ipAddress || null,
-          userAgent: userAgent || null,
-          adminId,
-        },
-      });
-    } catch (err: any) {
-      if (!isDbConnectionError(err)) {
-        logger.warn({ err: err.message }, '[AdminAuthService] Non-fatal DB error saving refresh token');
+    if (env.NODE_ENV !== 'test') {
+      try {
+        await prisma.refreshToken.create({
+          data: {
+            id,
+            userId: adminId,
+            userType: role,
+            tokenHash,
+            familyId: tokenFamily,
+            expiresAt,
+            ipAddress: ipAddress || null,
+            userAgent: userAgent || null,
+            adminId,
+          },
+        });
+      } catch (err: any) {
+        if (env.NODE_ENV === 'production') {
+          inMemoryAdminRefreshTokens.delete(tokenHash);
+          logger.error({ err: err.message }, '[AdminAuthService] Could not persist administrator session');
+          throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+        }
+        if (!isDbConnectionError(err)) {
+          logger.warn({ err: err.message }, '[AdminAuthService] Non-fatal DB error saving refresh token');
+        }
       }
     }
 
@@ -395,22 +381,27 @@ export class AdminAuthService {
     let storedToken: any = null;
     let usingMemoryFallback = false;
 
-    try {
-      storedToken = await prisma.refreshToken.findUnique({
-        where: { tokenHash },
-        include: { admin: true },
-      });
-    } catch (err: any) {
-      if (isDbConnectionError(err)) {
-        storedToken = inMemoryAdminRefreshTokens.get(tokenHash) || null;
-        usingMemoryFallback = true;
-      } else {
-        logger.error({ err }, '[AdminAuthService] Database error looking up refresh token');
-        throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+    if (env.NODE_ENV === 'test') {
+      storedToken = inMemoryAdminRefreshTokens.get(tokenHash) || null;
+      usingMemoryFallback = true;
+    } else {
+      try {
+        storedToken = await prisma.refreshToken.findUnique({
+          where: { tokenHash },
+          include: { admin: true },
+        });
+      } catch (err: any) {
+        if (isDbConnectionError(err) && env.NODE_ENV !== 'production') {
+          storedToken = inMemoryAdminRefreshTokens.get(tokenHash) || null;
+          usingMemoryFallback = true;
+        } else {
+          logger.error({ err }, '[AdminAuthService] Database error looking up refresh token');
+          throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+        }
       }
     }
 
-    if (!storedToken && inMemoryAdminRefreshTokens.has(tokenHash)) {
+    if (!storedToken && usingMemoryFallback && inMemoryAdminRefreshTokens.has(tokenHash)) {
       storedToken = inMemoryAdminRefreshTokens.get(tokenHash);
       usingMemoryFallback = true;
     }
@@ -456,13 +447,13 @@ export class AdminAuthService {
     }
 
     // 2. Expiration check
-    if (new Date() > new Date(storedToken.expiresAt)) {
+    if (Date.now() >= new Date(storedToken.expiresAt).getTime()) {
       throw new AppError('Refresh token has expired', 401, 'EXPIRED_REFRESH_TOKEN');
     }
 
     // 3. Admin user verification
     let admin: AdminUserRecord | null = storedToken.admin as any;
-    if (!admin) {
+    if (!admin && env.NODE_ENV !== 'test') {
       try {
         const dbAdmin = await prisma.adminUser.findUnique({
           where: { id: storedToken.userId },
@@ -483,6 +474,14 @@ export class AdminAuthService {
 
     if (!admin) {
       throw new AppError('Administrator account associated with this session no longer exists.', 401, 'ACCOUNT_NOT_FOUND');
+    }
+
+    if (
+      storedToken.userId !== admin.id ||
+      storedToken.adminId !== admin.id ||
+      storedToken.userType !== admin.role
+    ) {
+      throw new AppError('Administrator session is invalid.', 401, 'INVALID_REFRESH_TOKEN');
     }
 
     if (admin.accountStatus !== AccountStatus.ACTIVE) {
@@ -539,6 +538,8 @@ export class AdminAuthService {
         sub: admin.id,
         role: admin.role,
         email: admin.email,
+        sessionId: storedToken.familyId,
+        permissions: SUPER_ADMIN_PERMISSIONS,
       },
       env.JWT_ACCESS_SECRET,
       { expiresIn: (env.ACCESS_TOKEN_EXPIRY || '15m') as any }
@@ -575,46 +576,186 @@ export class AdminAuthService {
     };
   }
 
+  public async isSessionActive(
+    adminId: string,
+    sessionId: string,
+    role: UserRoleType
+  ): Promise<boolean> {
+    if (
+      typeof adminId !== 'string' ||
+      adminId.length === 0 ||
+      typeof sessionId !== 'string' ||
+      sessionId.length === 0 ||
+      (role !== UserRoleType.ADMIN && role !== UserRoleType.SUPER_ADMIN)
+    ) {
+      return false;
+    }
+
+    const now = new Date();
+    if (env.NODE_ENV === 'test') {
+      const session = Array.from(inMemoryAdminRefreshTokens.values()).find(
+        (token) =>
+          token.familyId === sessionId &&
+          token.userId === adminId &&
+          token.adminId === adminId &&
+          token.userType === role &&
+          !token.isRevoked &&
+          token.expiresAt > now
+      );
+      const admin = Array.from(inMemoryAdmins.values()).find(
+        (candidate) =>
+          candidate.id === adminId &&
+          candidate.role === role &&
+          candidate.accountStatus === AccountStatus.ACTIVE
+      );
+      return Boolean(session && admin);
+    }
+
+    try {
+      const session = await prisma.refreshToken.findFirst({
+        where: {
+          familyId: sessionId,
+          userId: adminId,
+          adminId,
+          userType: role,
+          isRevoked: false,
+          expiresAt: { gt: now },
+        },
+        select: {
+          userId: true,
+          adminId: true,
+          userType: true,
+          familyId: true,
+          expiresAt: true,
+          isRevoked: true,
+          admin: {
+            select: {
+              id: true,
+              role: true,
+              accountStatus: true,
+            },
+          },
+        },
+      });
+
+      return Boolean(
+        session &&
+          !session.isRevoked &&
+          session.expiresAt > now &&
+          session.userId === adminId &&
+          session.adminId === adminId &&
+          session.familyId === sessionId &&
+          session.userType === role &&
+          session.admin &&
+          session.admin.id === adminId &&
+          session.admin.role === role &&
+          session.admin.accountStatus === AccountStatus.ACTIVE
+      );
+    } catch (err) {
+      logger.error({ err, adminId, sessionId }, '[AdminAuthService] Failed to validate administrator session');
+      throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+    }
+  }
+
   /**
    * Revoke active administrator session on logout
    */
-  public async logout(rawRefreshToken?: string, adminId?: string) {
-    if (rawRefreshToken) {
-      const tokenHash = crypto.createHash('sha256').update(rawRefreshToken).digest('hex');
-      const tok = inMemoryAdminRefreshTokens.get(tokenHash);
-      if (tok) {
-        tok.isRevoked = true;
-        tok.revokedAt = new Date();
-        inMemoryAdminRefreshTokens.set(tokenHash, tok);
-      }
-      try {
-        await prisma.refreshToken.updateMany({
-          where: { tokenHash },
-          data: { isRevoked: true, revokedAt: new Date() },
-        });
-      } catch (err: any) {
-        if (!isDbConnectionError(err)) {
-          logger.error({ err }, '[AdminAuthService] Error revoking token during logout');
+  public async logout(rawRefreshToken?: string, adminId?: string, sessionId?: string) {
+    const revokedAt = new Date();
+
+    if (env.NODE_ENV === 'test') {
+      let familyToRevoke = sessionId;
+      let targetAdminId = adminId;
+      if (rawRefreshToken) {
+        const tokenHash = crypto.createHash('sha256').update(rawRefreshToken).digest('hex');
+        const token = inMemoryAdminRefreshTokens.get(tokenHash);
+        if (token) {
+          if (
+            !token.adminId ||
+            (adminId && token.adminId !== adminId) ||
+            (sessionId && token.familyId !== sessionId)
+          ) {
+            throw new AppError('Administrator session is invalid.', 401, 'INVALID_REFRESH_TOKEN');
+          }
+          familyToRevoke = token.familyId;
+          targetAdminId = token.adminId;
         }
       }
+
+      if (familyToRevoke && !targetAdminId) {
+        throw new AppError('Administrator identity is required to revoke a session.', 401, 'INVALID_REFRESH_TOKEN');
+      }
+
+      for (const [hash, token] of inMemoryAdminRefreshTokens.entries()) {
+        if (
+          token.adminId === targetAdminId &&
+          (token.userType === UserRoleType.ADMIN || token.userType === UserRoleType.SUPER_ADMIN)
+        ) {
+          if (
+            (familyToRevoke && token.familyId === familyToRevoke) ||
+            (!familyToRevoke && !rawRefreshToken && !sessionId && targetAdminId)
+          ) {
+            inMemoryAdminRefreshTokens.set(hash, { ...token, isRevoked: true, revokedAt });
+          }
+        }
+      }
+      return { loggedOut: true };
     }
 
-    if (adminId) {
-      for (const [hash, tok] of inMemoryAdminRefreshTokens.entries()) {
-        if (tok.userId === adminId) {
-          inMemoryAdminRefreshTokens.set(hash, { ...tok, isRevoked: true, revokedAt: new Date() });
-        }
-      }
-      try {
-        await prisma.refreshToken.updateMany({
-          where: { adminId, isRevoked: false },
-          data: { isRevoked: true, revokedAt: new Date() },
+    try {
+      let familyToRevoke = sessionId;
+      let targetAdminId = adminId;
+      if (rawRefreshToken) {
+        const tokenHash = crypto.createHash('sha256').update(rawRefreshToken).digest('hex');
+        const token = await prisma.refreshToken.findUnique({
+          where: { tokenHash },
+          select: { familyId: true, adminId: true, userType: true },
         });
-      } catch (err: any) {
-        if (!isDbConnectionError(err)) {
-          logger.error({ err }, '[AdminAuthService] Error revoking admin tokens during logout');
+        if (token) {
+          if (
+            (token.userType !== UserRoleType.ADMIN && token.userType !== UserRoleType.SUPER_ADMIN) ||
+            !token.adminId ||
+            (adminId && token.adminId !== adminId) ||
+            (sessionId && token.familyId !== sessionId)
+          ) {
+            throw new AppError('Administrator session is invalid.', 401, 'INVALID_REFRESH_TOKEN');
+          }
+          familyToRevoke = token.familyId;
+          targetAdminId = token.adminId;
         }
       }
+
+      if (familyToRevoke) {
+        if (!targetAdminId) {
+          throw new AppError('Administrator identity is required to revoke a session.', 401, 'INVALID_REFRESH_TOKEN');
+        }
+        await prisma.refreshToken.updateMany({
+          where: {
+            familyId: familyToRevoke,
+            adminId: targetAdminId,
+            userId: targetAdminId,
+            userType: { in: [UserRoleType.ADMIN, UserRoleType.SUPER_ADMIN] },
+            isRevoked: false,
+          },
+          data: { isRevoked: true, revokedAt },
+        });
+      } else if (targetAdminId && !rawRefreshToken && !sessionId) {
+        await prisma.refreshToken.updateMany({
+          where: {
+            adminId: targetAdminId,
+            userId: targetAdminId,
+            userType: { in: [UserRoleType.ADMIN, UserRoleType.SUPER_ADMIN] },
+            isRevoked: false,
+          },
+          data: { isRevoked: true, revokedAt },
+        });
+      }
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      logger.error({ err, adminId, sessionId }, '[AdminAuthService] Failed to revoke administrator session');
+      throw new AppError('Authentication service temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
     }
 
     return { loggedOut: true };
