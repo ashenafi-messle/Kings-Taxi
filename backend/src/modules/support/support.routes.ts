@@ -69,13 +69,14 @@ supportRouter.post('/tickets/:id/reopen', passengerAuth, (req: Request, res: Res
 // SUPER ADMIN ENDPOINTS (Protected by RBAC)
 // ============================================================================
 
-supportRouter.get('/admin/dashboard', (req: Request, res: Response) =>
+// HTML Dashboard Portal
+supportRouter.get('/admin/dashboard', adminAuth, (req: Request, res: Response) =>
   supportController.renderDashboard(req, res)
 );
-adminSupportRouter.get('/dashboard', (req: Request, res: Response) =>
+adminSupportRouter.get('/dashboard', adminAuth, (req: Request, res: Response) =>
   supportController.renderDashboard(req, res)
 );
-adminSupportRouter.get('/', (req: Request, res: Response) =>
+adminSupportRouter.get('/', adminAuth, (req: Request, res: Response) =>
   supportController.renderDashboard(req, res)
 );
 

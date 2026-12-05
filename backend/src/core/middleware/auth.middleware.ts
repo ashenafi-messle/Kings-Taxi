@@ -3,6 +3,8 @@ import jwt from 'jsonwebtoken';
 import { env } from '../../config/env';
 import { prisma } from '../database/prisma';
 import { ApiResponse } from '../response/apiResponse';
+import { adminAuthService } from '../../modules/auth/adminAuth.service';
+import { UserRoleType } from '@prisma/client';
 
 export interface TokenPayload {
   sub: string;
@@ -13,6 +15,7 @@ export interface TokenPayload {
   tokenType?: 'access' | 'refresh';
   aud?: string;
   iss?: string;
+  permissions?: string[];
   iat?: number;
   exp?: number;
 }
@@ -25,14 +28,12 @@ declare global {
   }
 }
 
-export function authenticateToken(req: Request, res: Response, next: NextFunction): void {
+export async function authenticateToken(req: Request, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers['authorization'];
   let token: string | undefined;
 
   if (authHeader && /^Bearer\s+/i.test(authHeader)) {
     token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  } else if (req.query && typeof req.query.token === 'string' && req.query.token.trim()) {
-    token = req.query.token.trim();
   }
 
   if (!token) {
@@ -41,10 +42,32 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
   }
   try {
     const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET) as TokenPayload;
+    if (decoded.role === 'ADMIN' || decoded.role === 'SUPER_ADMIN') {
+      if (!decoded.sessionId) {
+        ApiResponse.error(res, 'UNAUTHORIZED', 'Administrator session is invalid. Please sign in again.', 401);
+        return;
+      }
+      if (!Array.isArray(decoded.permissions) || !decoded.permissions.includes('manage_all')) {
+        ApiResponse.error(res, 'FORBIDDEN', 'Administrator permissions are insufficient.', 403);
+        return;
+      }
+
+      const expectedRole = decoded.role as UserRoleType;
+      const isActive = await adminAuthService.isSessionActive(decoded.sub, decoded.sessionId, expectedRole);
+      if (!isActive) {
+        ApiResponse.error(res, 'UNAUTHORIZED', 'Administrator session is invalid or revoked.', 401);
+        return;
+      }
+    }
+
     req.user = decoded;
     res.locals.user = decoded;
     next();
   } catch (err: any) {
+    if (err?.statusCode === 503) {
+      ApiResponse.error(res, 'SERVICE_UNAVAILABLE', 'Authentication service is temporarily unavailable.', 503);
+      return;
+    }
     if (err.name === 'TokenExpiredError') {
       ApiResponse.error(res, 'TOKEN_EXPIRED', 'Access token has expired. Please refresh your session.', 401);
       return;
@@ -55,7 +78,12 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
 
 export function requireRole(allowedRoles: Array<'PASSENGER' | 'DRIVER' | 'ADMIN' | 'SUPER_ADMIN'>) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (!req.user || !allowedRoles.includes(req.user.role)) {
+    if (
+      !req.user ||
+      !allowedRoles.includes(req.user.role) ||
+      ((req.user.role === 'ADMIN' || req.user.role === 'SUPER_ADMIN') &&
+        !req.user.permissions?.includes('manage_all'))
+    ) {
       ApiResponse.error(res, 'FORBIDDEN', 'Insufficient permissions to access this resource', 403);
       return;
     }
