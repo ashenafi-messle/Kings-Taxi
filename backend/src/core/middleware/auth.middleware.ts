@@ -12,13 +12,10 @@ export interface TokenPayload {
   email?: string;
   phone?: string;
   sessionId?: string;
-<<<<<<< HEAD
-  permissions?: string[];
-=======
   tokenType?: 'access' | 'refresh';
   aud?: string;
   iss?: string;
->>>>>>> 09ca238448a7bca4161f9398855eb68133172875
+  permissions?: string[];
   iat?: number;
   exp?: number;
 }
